@@ -1,25 +1,11 @@
-# Gram Wallet Activator — reviewed Bun baseline
+# Gram Wallet Activator
 
-**Status: runnable Bun bot and payment/fulfillment framework; live WalletTg activation is intentionally disabled until a real provider is verified.**
-
-The original implementation contains an unverified MTProto fulfillment path. This project intentionally fails closed: the default `UnconfiguredActivationProvider` reports `ready = false`, so users cannot be charged until a verified activation provider is implemented and tested.
-
-## Stack
-
-- Bun 1.3.14+
-- TypeScript, strict mode
-- grammY 1.46.0
-- Bun native SQLite (`bun:sqlite`)
-- Zod 4
-- Pino
-
-No Node.js runtime, `better-sqlite3`, `tsx`, `@mtcute/node`, mnemonic phrase, or TON payment watcher is included. The default DB filename is intentionally different from the one in the supplied Node.js version.
+The bot accepts Telegram Stars and deploys a recipient's mainnet WalletTg contract from a dedicated TON V4R2 wallet. The live provider is opt-in.
 
 ## Run locally
 
 ```bash
 bun install
-# Bun creates bun.lock on first install; commit it so Docker can use frozen installs
 cp .env.example .env
 # Set BOT_TOKEN and ADMIN_IDS
 bun run dev
@@ -35,20 +21,36 @@ bun run build
 bun run start
 ```
 
-The bot starts in safe mode and explains why activation is unavailable. It does not create invoices and cannot collect payment while the provider is unconfigured. `/readyz` returns HTTP 503 until a verified provider is wired in. `/healthz` reports process liveness.
+Send `/start` to choose English, Русский, or 简体中文 (Simplified Chinese). The bot saves each user's choice in SQLite for commands, checkout, and order notifications. Send `/start` again to change it.
 
-## Before enabling checkout
+## Подключение активации
 
-Implement `ActivationProvider` in `src/activation/provider.ts` and replace `UnconfiguredActivationProvider` in `src/index.ts` only after all of the following are true:
+1. В существующем `.env` укажите `BOT_TOKEN` от BotFather, `TG_API_ID` и `TG_API_HASH` своего Telegram-приложения. Получить параметры приложения можно в [Telegram](https://my.telegram.org/apps).
+2. Выполните локально `bun run telegram-session`. Войдите под обычным Telegram-аккаунтом с доступом к Gram Wallet. Команда сохранит строку сессии mtcute в `MTPROTO_SESSION`.
+   Если код входа не приходит, остановите команду сочетанием Ctrl+C и выполните `bun run telegram-session --qr`. Отсканируйте код через раздел «Устройства» в Telegram на телефоне.
+3. В `TON_SENDER_ADDRESS` укажите адрес отдельного развёрнутого кошелька TON V4R2 в mainnet. В `TON_SENDER_MNEMONIC` укажите стандартную TON-фразу этого кошелька в двойных кавычках. Адрес должен совпадать с адресом, вычисленным из фразы. Поддерживайте баланс для переводов и комиссии.
+4. Установите `ACTIVATION_PROVIDER=ton`. По умолчанию `ACTIVATION_AMOUNT_GRAM=0.1` задаёт сумму перевода, а `PRICE_STARS=40` — цену заказа. Провайдер проверяет запас на комиссию в 0.05 GRAM. Для повышения лимитов запросов можно заполнить `TONCENTER_API_KEY` ключом mainnet.
+5. Перезапустите бота. В Docker выполните `docker compose up -d --build`. Адрес `http://localhost:8080/readyz` вернёт HTTP 200 после проверки Telegram и баланса кошелька.
 
-1. The recipient address and its deployment `StateInit` are obtained through a documented, supported Telegram wallet integration.
-2. The outgoing transfer is submitted through a supported wallet flow, not an invented MTProto method.
-3. Repeated `activate()` calls with the same `idempotencyKey` cannot send a second transfer.
-4. The provider verifies the actual destination transaction on-chain and returns a real transaction hash/reference.
-5. A test suite covers uninitialised recipient wallets, already-active wallets, timeouts with unknown outcomes, duplicate callbacks, expired requests, and process restart during submission.
-6. Operational monitoring alerts on `RECONCILIATION_REQUIRED`, `REFUND_REQUIRED`, and provider readiness failures.
+Для выставления счёта Telegram должен вернуть адрес и ключ именно для ID получателя. При первом обращении к незнакомому получателю может понадобиться его публичный username и доступ бота к личному чату. Бот сверяет адрес с вычисленным WalletTg StateInit, сохраняет его вместе с заказом и повторяет проверку перед отправкой. [Схема Telegram Desktop](https://github.com/telegramdesktop/tdesktop/blob/dev/Telegram/SourceFiles/mtproto/scheme/api.tl) · [WalletTg в документации TON](https://docs.ton.org/contracts/standard/wallets/telegram/integrate)
 
-`activate()` must distinguish errors where a transfer is definitely not sent from errors where the result is unknown. Unknown outcomes are not retried automatically.
+Хеш в завершённом заказе относится к транзакции получателя. После неопределённого результата заказ получает статус `RECONCILIATION_REQUIRED`. Для сверки используйте запись `activation_submissions`, адреса, seqno и комментарий `Activation <номер заказа>`. Сначала проверьте транзакции обоих кошельков. Повторная отправка для такого заказа заблокирована.
+
+## Журнал переводов
+
+Бот пишет JSON-строки в консоль и в `activation.log` рядом с базой SQLite. При стандартном пути базы откройте в отдельном окне PowerShell:
+
+```powershell
+Get-Content -LiteralPath .\data\activation.log -Tail 50 -Wait
+```
+
+Для просмотра одного заказа замените номер в команде:
+
+```powershell
+Select-String -LiteralPath .\data\activation.log -SimpleMatch 'НОМЕР_ЗАКАЗА'
+```
+
+В Docker вывод доступен через `docker compose logs -f gram-activator`. Уровень `LOG_LEVEL=info` включает этапы отправки. Запись о приёме запроса TON Center означает, что RPC ответил успешно. Подтверждённый перевод содержит `transactionRef` транзакции получателя. Если проверка завершилась по тайм-ауту, журнал показывает количество запросов и ошибок чтения. Заказ переходит в `RECONCILIATION_REQUIRED` для сверки.
 
 ## Payment policy
 

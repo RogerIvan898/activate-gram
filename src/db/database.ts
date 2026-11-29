@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
+import type { Language } from '../bot/messages';
 import { logger } from '../utils/logger';
 
 export type OrderStatus =
@@ -49,6 +50,7 @@ export interface Order {
 }
 
 export interface NewOrder {
+  targetAddress?: string;
   id: string;
   buyerTgId: number;
   targetTgId: number;
@@ -98,7 +100,16 @@ export class AppDatabase {
   }
 
   private migrate(): void {
+    const submissionsSchema = `CREATE TABLE IF NOT EXISTS activation_submissions (
+      order_id TEXT PRIMARY KEY REFERENCES orders(id), sender TEXT NOT NULL,
+      seqno INTEGER NOT NULL, address TEXT NOT NULL, amount TEXT NOT NULL, UNIQUE(sender, seqno)
+    )`;
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS user_languages (
+        user_id INTEGER PRIMARY KEY,
+        language TEXT NOT NULL CHECK(language IN ('en', 'ru', 'zh'))
+      );
+
       CREATE TABLE IF NOT EXISTS orders (
         id TEXT PRIMARY KEY,
         buyer_tg_id INTEGER NOT NULL,
@@ -121,6 +132,11 @@ export class AppDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_orders_worker
         ON orders(status, next_retry_at, created_at);
+      CREATE TABLE IF NOT EXISTS activation_targets (
+        order_id TEXT PRIMARY KEY REFERENCES orders(id),
+        address TEXT NOT NULL
+      );
+      ${submissionsSchema};
       CREATE INDEX IF NOT EXISTS idx_orders_buyer
         ON orders(buyer_tg_id, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_orders_expiry
@@ -140,6 +156,22 @@ export class AppDatabase {
       );
     `);
 
+    this.sql.transaction(() => {
+      const oldSchema = this.sql.query<{ sql: string }, []>(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='activation_submissions'",
+      ).get()?.sql;
+      if (!oldSchema || !/address\s+TEXT\s+NOT NULL\s+UNIQUE/i.test(oldSchema)) return;
+      this.sql.exec(`
+        ALTER TABLE activation_submissions RENAME TO old_activation_submissions;
+        ${submissionsSchema};
+        INSERT INTO activation_submissions SELECT order_id, sender, seqno, address, amount FROM old_activation_submissions;
+        DROP TABLE old_activation_submissions;
+      `);
+    }).immediate();
+
+    // Older versions queued promotional transfers without a Stars payment.
+    this.sql.query("UPDATE orders SET status = 'FAILED', updated_at = ? WHERE status = 'PAID' AND payment_ref IS NULL").run(Date.now());
+
     // Never blindly replay an external transfer after a crash. It may have
     // reached the chain before the process died but before COMPLETED was saved.
     const recovery = this.sql
@@ -149,6 +181,20 @@ export class AppDatabase {
     if (recovery.changes > 0) {
       logger.error({ orders: recovery.changes }, 'Moved interrupted orders to reconciliation');
     }
+  }
+
+  public getLanguage(userId: number): Language {
+    const row = this.sql
+      .query<{ language: Language }, [number]>('SELECT language FROM user_languages WHERE user_id = ?')
+      .get(userId);
+    return row?.language ?? 'ru';
+  }
+
+  public setLanguage(userId: number, language: Language): void {
+    this.sql.query(
+      `INSERT INTO user_languages (user_id, language) VALUES (?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET language = excluded.language`,
+    ).run(userId, language);
   }
 
   public createPendingOrder(input: NewOrder): Order {
@@ -174,6 +220,9 @@ export class AppDatabase {
         .run(input.id, input.buyerTgId, input.targetTgId, input.expectedStars, input.expiresAt, now, now);
 
       const row = this.getOrderById(input.id);
+      if (input.targetAddress) {
+        this.sql.query('INSERT INTO activation_targets VALUES (?, ?)').run(input.id, input.targetAddress);
+      }
       if (!row) throw new Error('ORDER_INSERT_FAILED');
     });
 
@@ -186,6 +235,25 @@ export class AppDatabase {
   public getOrderById(id: string): Order | null {
     const row = this.sql.query<OrderRow, [string]>('SELECT * FROM orders WHERE id = ?').get(id);
     return row ? fromRow(row) : null;
+  }
+
+  public targetAddress(id: string): string | undefined {
+    return this.sql.query<{ address: string }, [string]>('SELECT address FROM activation_targets WHERE order_id = ?').get(id)?.address;
+  }
+
+  public submission(id: string) {
+    return this.sql.query<{ sender: string; address: string; amount: string }, [string]>(
+      'SELECT sender, address, amount FROM activation_submissions WHERE order_id = ?',
+    ).get(id);
+  }
+
+  public reserveSubmission(id: string, sender: string, seqno: number, address: string, amount: bigint): boolean {
+    return this.sql.query('INSERT INTO activation_submissions VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
+      .run(id, sender, seqno, address, amount.toString()).changes === 1;
+  }
+
+  public reservedSeqno(sender: string, seqno: number): boolean {
+    return !!this.sql.query('SELECT 1 FROM activation_submissions WHERE sender = ? AND seqno = ?').get(sender, seqno);
   }
 
   public getRecentOrdersByBuyer(buyerTgId: number, limit = 5): Order[] {
@@ -208,6 +276,7 @@ export class AppDatabase {
     if (order.buyerTgId !== input.buyerTgId) return 'wrong_buyer';
     if (input.currency !== 'XTR') return 'wrong_currency';
     if (input.totalAmount !== order.expectedStars) return 'wrong_amount';
+    if (order.status === 'EXPIRED') return 'expired';
     if (order.status !== 'PENDING_PAYMENT') return 'not_payable';
     if (order.expiresAt <= Date.now()) return 'expired';
 
@@ -330,7 +399,7 @@ export class AppDatabase {
       const now = Date.now();
       const row = this.sql
         .query<OrderRow, [number]>(
-          "SELECT * FROM orders WHERE status = 'PAID' AND next_retry_at <= ? ORDER BY created_at ASC LIMIT 1",
+          "SELECT * FROM orders WHERE status = 'PAID' AND payment_ref IS NOT NULL AND next_retry_at <= ? ORDER BY created_at ASC LIMIT 1",
         )
         .get(now);
       if (!row) return;
@@ -399,6 +468,13 @@ export class AppDatabase {
          WHERE id = ? AND status IN ('FAILED', 'REFUND_REQUIRED')`,
       )
       .run(Date.now(), orderId);
+  }
+
+  public expireUndeliveredInvoice(id: string): void {
+    this.sql.query(
+      `UPDATE orders SET status = 'EXPIRED', updated_at = ?
+       WHERE id = ? AND status = 'PENDING_PAYMENT' AND checkout_approved_at IS NULL`,
+    ).run(Date.now(), id);
   }
 
   public expireOldOrders(): number {

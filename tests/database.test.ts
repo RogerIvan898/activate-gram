@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { AppDatabase } from '../src/db/database';
+import { UnconfiguredActivationProvider } from '../src/activation/provider';
+import { FulfillmentWorker } from '../src/worker/fulfillment-worker';
 
 let database: AppDatabase;
 
@@ -128,6 +130,21 @@ describe('Stars payment state transitions', () => {
     const orderId = createOrder(Date.now() - 1_000);
     expect(database.expireOldOrders()).toBe(1);
     expect(database.getOrderById(orderId)?.status).toBe('EXPIRED');
+  });
+
+  test('invoice expiry continues while transfers are unavailable', async () => {
+    const id = createOrder(Date.now() - 1_000);
+    const unexpected = async () => { throw new Error('Unexpected transfer notification'); };
+    const worker = new FulfillmentWorker(database, new UnconfiguredActivationProvider(), {
+      onCompleted: unexpected, onFailed: unexpected, onReviewRequired: unexpected,
+    });
+    worker.start();
+    try {
+      expect(database.getOrderById(id)?.status).toBe('EXPIRED');
+      expect(database.approveCheckout({ orderId: id, buyerTgId: 1001, currency: 'XTR', totalAmount: 50 })).toBe('expired');
+    } finally {
+      await worker.stop();
+    }
   });
 
   test('enforces pending order limit atomically', () => {

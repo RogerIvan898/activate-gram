@@ -6,6 +6,7 @@
  * send acknowledgement is not proof of delivery.
  */
 export interface ActivationTarget {
+  address?: string;
   userId: number;
   username: string | null;
   alreadyActive: boolean;
@@ -34,6 +35,7 @@ export class ActivationError extends Error {
 export interface ActivationProvider {
   readonly ready: boolean;
   readonly readinessReason: string;
+  canCheckout?(orderId: string): boolean;
   inspectTarget(userId: number): Promise<ActivationTarget>;
   activate(input: {
     targetUserId: number;
@@ -42,15 +44,11 @@ export interface ActivationProvider {
   }): Promise<ActivationResult>;
 }
 
-/**
- * Fail-closed default. The submitted implementation relies on MTProto methods
- * that have not been verified against Telegram's published TL schema. This adapter makes it
- * impossible to accidentally accept Stars while fulfillment is unverified.
- */
+/** Default while the operator has not enabled mainnet fulfillment. */
 export class UnconfiguredActivationProvider implements ActivationProvider {
   public readonly ready = false;
-  public readonly readinessReason =
-    'Activation provider is not configured: the proposed wallet.* MTProto methods and their TL signatures have not been verified against a supported Telegram integration.';
+  constructor(public readonly readinessReason =
+    'Set ACTIVATION_PROVIDER=ton and configure the Telegram session and TON sender.') {}
 
   public async inspectTarget(_userId: number): Promise<ActivationTarget> {
     throw new ActivationError(this.readinessReason, 'permanent', 'not_sent');

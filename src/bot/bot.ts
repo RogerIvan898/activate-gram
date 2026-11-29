@@ -1,17 +1,45 @@
-import { Bot, InlineKeyboard, session, type Context, type SessionFlavor } from 'grammy';
+import { Bot, GrammyError, InlineKeyboard, session, type Context, type SessionFlavor } from 'grammy';
 import { env } from '../config/env';
 import type { ActivationProvider } from '../activation/provider';
 import { AppDatabase } from '../db/database';
 import { logger } from '../utils/logger';
+import { languages, languageNames, messages, type Messages } from './messages';
 
 interface SessionData {
   awaitingTargetId: boolean;
+  languagePickerId?: number;
 }
 
-type BotContext = Context & SessionFlavor<SessionData>;
+type BotContext = Context & SessionFlavor<SessionData> & { t: Messages };
 
 function makeOrderId(): string {
   return crypto.randomUUID().replaceAll('-', '').slice(0, 20).toUpperCase();
+}
+
+function backButton(ctx: BotContext) {
+  return new InlineKeyboard().text(ctx.t.menuButton, 'menu:home');
+}
+
+function orderActions(ctx: BotContext, withSupport = false) {
+  const keyboard = new InlineKeyboard();
+  if (ctx.chat?.type === 'private') keyboard.text(ctx.t.refresh, 'menu:orders').row();
+  if (withSupport) keyboard.url(ctx.t.contact, `https://t.me/${env.SUPPORT_USERNAME}`).row();
+  return keyboard.text(ctx.t.menuButton, 'menu:home');
+}
+
+async function showScreen(ctx: BotContext, text: string, keyboard: InlineKeyboard) {
+  const options = { reply_markup: keyboard };
+  if (ctx.chat?.type === 'private' && ctx.callbackQuery?.message) {
+    try {
+      await ctx.editMessageText(text, options);
+      return;
+    } catch (error) {
+      if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
+      if (error.description.includes('message is not modified')) return;
+      if (!/message (can't be edited|to edit not found)/i.test(error.description)) throw error;
+    }
+  }
+  await ctx.reply(text, options);
 }
 
 export function createBot(
@@ -21,76 +49,158 @@ export function createBot(
 ): Bot<BotContext> {
   const bot = new Bot<BotContext>(env.BOT_TOKEN);
 
-  bot.use(session({ initial: (): SessionData => ({ awaitingTargetId: false }) }));
-
-  bot.catch((error) => {
+  bot.use(session({
+    initial: (): SessionData => ({ awaitingTargetId: false }),
+    getSessionKey: (ctx) => ctx.chat && ctx.from ? `${ctx.chat.id}:${ctx.from.id}` : undefined,
+  }));
+  bot.catch(({ error, ctx }) => {
     logger.error(
-      { error: error.error, updateId: error.ctx.update.update_id },
+      {
+        updateId: ctx.update.update_id,
+        error,
+        ...(error instanceof GrammyError ? { method: error.method, code: error.error_code } : {}),
+      },
       'Unhandled Telegram update error',
     );
   });
 
-  bot.command('start', async (ctx) => {
+  async function welcome(ctx: BotContext) {
+    if (!ctx.from) return;
     ctx.session.awaitingTargetId = false;
-    const readiness = provider.ready
-      ? 'Сервис готов. Выберите получателя.'
-      : `Сервис временно недоступен: ${provider.readinessReason}`;
-    await ctx.reply(
-      `⚡️ Активатор Telegram Wallet\n\n${readiness}`,
-      { reply_markup: new InlineKeyboard()
-        .text('Активировать себе', 'activation:self')
-        .row()
-        .text('Активировать другому пользователю', 'activation:friend') },
-    );
+    if (ctx.chat?.type === 'private' && /^\/start(?:@\w+)?\s+orders$/i.test(ctx.message?.text?.trim() ?? '')) {
+      ctx.t = messages[database.getLanguage(ctx.from.id)];
+      await showOrders(ctx);
+      return;
+    }
+    const keyboard = new InlineKeyboard();
+    for (const language of languages) keyboard.text(languageNames[language], `lang:${language}`);
+    const text = '👛 Gram Wallet\n\nChoose your language\nВыберите язык\n请选择语言';
+    const options = { reply_markup: keyboard };
+    if (ctx.chat?.type === 'private' && ctx.session.languagePickerId !== undefined) {
+      try {
+        await ctx.api.editMessageText(ctx.chat.id, ctx.session.languagePickerId, text, options);
+        return;
+      } catch (error) {
+        if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
+        if (error.description.includes('message is not modified')) return;
+        if (!/message (can't be edited|to edit not found)/i.test(error.description)) throw error;
+      }
+    }
+    const picker = await ctx.reply(text, options);
+    if (ctx.chat?.type === 'private') ctx.session.languagePickerId = picker.message_id;
+  }
+  bot.command('start', welcome);
+  bot.chatType('private').hears(/^\/start(?:\s+[A-Za-z0-9_-]+)?$/u, welcome);
+  bot.chatType('private').on('my_chat_member', async ctx => {
+    const { new_chat_member } = ctx.myChatMember;
+    if (new_chat_member.status === 'kicked') {
+      ctx.session.awaitingTargetId = false;
+    }
   });
+
+  bot.use(async (ctx, next) => {
+    ctx.t = messages[ctx.from ? database.getLanguage(ctx.from.id) : 'ru'];
+    await next();
+  });
+
+  async function showMenu(ctx: BotContext) {
+    if (!ctx.from) return;
+    ctx.session.awaitingTargetId = false;
+    const t = ctx.t;
+    const lines = [t.title, provider.ready ? t.offer(env.ACTIVATION_AMOUNT_GRAM, env.PRICE_STARS) : t.unavailable];
+    const keyboard = new InlineKeyboard();
+    if (provider.ready) {
+      const price = env.PRICE_STARS + ' ⭐';
+      keyboard.text(`${t.self} · ${price}`, 'activation:self');
+      keyboard.row().text(`${t.friend} · ${price}`, 'activation:friend').row();
+    }
+    if (ctx.chat?.type === 'private') keyboard.text(t.ordersButton, 'menu:orders');
+    await showScreen(ctx, lines.join('\n\n'), keyboard);
+  }
+
+  bot.callbackQuery('menu:home', async ctx => {
+    await ctx.answerCallbackQuery();
+    await showMenu(ctx);
+  });
+
+  for (const language of languages) {
+    bot.callbackQuery(`lang:${language}`, async (ctx) => {
+      database.setLanguage(ctx.from.id, language);
+      await ctx.answerCallbackQuery();
+      ctx.t = messages[language];
+      await showMenu(ctx);
+      if (ctx.session.languagePickerId === ctx.callbackQuery.message?.message_id) {
+        delete ctx.session.languagePickerId;
+      }
+    });
+  }
 
   bot.command('paysupport', async (ctx) => {
-    await ctx.reply(
-      `Поддержка платежей: @${env.SUPPORT_USERNAME}\n` +
-      'Пришлите ID заказа из /status и приложите квитанцию Telegram.',
-    );
+    await ctx.reply(ctx.t.support(env.SUPPORT_USERNAME), { reply_markup: orderActions(ctx, true) });
   });
 
-  bot.command('status', async (ctx) => {
+  async function showOrders(ctx: BotContext) {
     if (!ctx.from) return;
+    if (ctx.chat?.type !== 'private') {
+      await ctx.reply(ctx.t.privateOrders, {
+        reply_markup: new InlineKeyboard().url(ctx.t.ordersButton, `https://t.me/${ctx.me.username}?start=orders`),
+      });
+      return;
+    }
+    ctx.session.awaitingTargetId = false;
     const orders = database.getRecentOrdersByBuyer(ctx.from.id, 10);
     if (orders.length === 0) {
-      await ctx.reply('Заказов пока нет.');
+      await showScreen(ctx, ctx.t.noOrders, backButton(ctx));
       return;
     }
 
-    const lines = orders.map((order) =>
-      `${order.id} | получатель ${order.targetTgId} | ${order.status}`,
-    );
-    await ctx.reply(`Ваши последние заказы:\n\n${lines.join('\n')}`);
+    const lines = orders.map(order => {
+      const price = order.paymentRef || ['PENDING_PAYMENT', 'EXPIRED'].includes(order.status) ? ` · ${order.expectedStars} ⭐` : '';
+      return `${ctx.t.status[order.status]}${price}\n${ctx.t.recipient} ${order.targetTgId}\n${ctx.t.orderLabel} ${order.id}`;
+    });
+    const needsReview = orders.some(order => order.status === 'RECONCILIATION_REQUIRED');
+    if (needsReview) lines.push(ctx.t.reviewHint);
+    await showScreen(ctx, [ctx.t.recentOrders, ...lines].join('\n\n'), orderActions(ctx, needsReview));
+  }
+  bot.command('status', showOrders);
+  bot.callbackQuery('menu:orders', async ctx => {
+    await ctx.answerCallbackQuery();
+    await showOrders(ctx);
   });
 
   bot.command('admin', async (ctx) => {
     if (!ctx.from || !env.ADMIN_IDS.includes(ctx.from.id)) return;
     const stats = database.getStats();
-    await ctx.reply(
-      `Orders: ${stats.total}\n` +
-      `Pending: ${stats.PENDING_PAYMENT}\n` +
-      `Paid/processing: ${stats.PAID + stats.PROCESSING}\n` +
-      `Completed: ${stats.COMPLETED}\n` +
-      `Failed: ${stats.FAILED}\n` +
-      `Refund required: ${stats.REFUND_REQUIRED}\n` +
-      `Reconciliation required: ${stats.RECONCILIATION_REQUIRED}\n` +
-      `Unresolved payment refunds: ${database.countUnresolvedPaymentExceptions()}\n` +
-      `Provider ready: ${provider.ready}`,
-    );
+    const t = ctx.t;
+    await ctx.reply([
+      t.adminTitle, '',
+      `${t.totalOrders}: ${stats.total}`,
+      `${t.status.PENDING_PAYMENT}: ${stats.PENDING_PAYMENT}`,
+      `${t.status.PAID} / ${t.status.PROCESSING}: ${stats.PAID + stats.PROCESSING}`,
+      `${t.status.COMPLETED}: ${stats.COMPLETED}`,
+      `${t.status.FAILED}: ${stats.FAILED}`,
+      `${t.status.REFUND_REQUIRED}: ${stats.REFUND_REQUIRED}`,
+      `${t.status.RECONCILIATION_REQUIRED}: ${stats.RECONCILIATION_REQUIRED}`,
+      `${t.unresolvedRefunds}: ${database.countUnresolvedPaymentExceptions()}`,
+      provider.ready ? t.providerReady : t.providerUnavailable + '\n' + provider.readinessReason,
+    ].join('\n'));
   });
 
   bot.callbackQuery('activation:self', async (ctx) => {
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
+    ctx.session.awaitingTargetId = false;
     await createActivationInvoice(ctx, ctx.from.id, database, provider);
   });
 
   bot.callbackQuery('activation:friend', async (ctx) => {
     await ctx.answerCallbackQuery();
+    if (!provider.ready) {
+      await showScreen(ctx, ctx.t.unavailable, backButton(ctx));
+      return;
+    }
     ctx.session.awaitingTargetId = true;
-    await ctx.reply('Отправьте числовой Telegram ID получателя. Поиск по @username не используется: он не является надёжным идентификатором платежа.');
+    await showScreen(ctx, ctx.t.askTarget, backButton(ctx));
   });
 
   bot.on('message:text', async (ctx, next) => {
@@ -98,23 +208,28 @@ export function createBot(
       return next();
     }
 
-    ctx.session.awaitingTargetId = false;
-    const targetId = Number(ctx.message.text.trim());
-    if (!Number.isSafeInteger(targetId) || targetId <= 0) {
-      await ctx.reply('Некорректный Telegram ID. Нужен положительный целочисленный ID.');
+    const input = ctx.message.text.trim();
+    const targetId = Number(input);
+    if (!/^\d+$/.test(input) || !Number.isSafeInteger(targetId) || targetId <= 0) {
+      await ctx.reply(ctx.t.invalidId, { reply_markup: backButton(ctx) });
       return;
     }
 
+    ctx.session.awaitingTargetId = false;
     await createActivationInvoice(ctx, targetId, database, provider);
   });
 
   bot.on('pre_checkout_query', async (ctx) => {
     if (!provider.ready) {
-      await ctx.answerPreCheckoutQuery(false, 'Сервис активации временно недоступен.');
+      await ctx.answerPreCheckoutQuery(false, ctx.t.unavailable);
       return;
     }
 
     const query = ctx.preCheckoutQuery;
+    if (provider.canCheckout && !provider.canCheckout(query.invoice_payload)) {
+      await ctx.answerPreCheckoutQuery(false, ctx.t.unavailable);
+      return;
+    }
     const result = database.approveCheckout({
       orderId: query.invoice_payload,
       buyerTgId: query.from.id,
@@ -123,15 +238,7 @@ export function createBot(
     });
 
     if (result !== 'approved') {
-      const messages: Record<string, string> = {
-        not_found: 'Заказ не найден.',
-        wrong_buyer: 'Этот счёт создан для другого пользователя.',
-        wrong_amount: 'Сумма счёта не совпадает.',
-        wrong_currency: 'Неверная валюта счёта.',
-        not_payable: 'Заказ уже обработан.',
-        expired: 'Срок действия заказа истёк.',
-      };
-      await ctx.answerPreCheckoutQuery(false, messages[result] ?? 'Заказ не может быть оплачен.');
+      await ctx.answerPreCheckoutQuery(false, ctx.t.checkout[result]);
       return;
     }
 
@@ -150,7 +257,8 @@ export function createBot(
     });
 
     if (result === 'paid') {
-      await ctx.reply(`Оплата получена. Заказ ${payment.invoice_payload} передан в обработку.`);
+      logger.info({ orderId: payment.invoice_payload, source: 'stars' }, 'Оплата подтверждена, перевод поставлен в очередь');
+      await ctx.reply(ctx.t.paid(payment.invoice_payload, payment.total_amount), { reply_markup: orderActions(ctx) });
       onOrderPaid(payment.invoice_payload);
       return;
     }
@@ -178,18 +286,21 @@ export function createBot(
     try {
       await ctx.api.refundStarPayment(ctx.from.id, payment.telegram_payment_charge_id);
       database.markPaymentExceptionRefunded(payment.telegram_payment_charge_id);
-      await ctx.reply('Платёж не удалось привязать к действующему заказу. Telegram Stars автоматически возвращены.');
     } catch (refundError) {
       database.markPaymentExceptionRefundFailed(payment.telegram_payment_charge_id, String(refundError));
       logger.error(
         { chargeId: payment.telegram_payment_charge_id, refundError },
         'Could not refund unmatched Stars payment; manual action required',
       );
-      await ctx.reply(
-        `Платёж получен, но автоматический возврат не прошёл. Не оплачивайте повторно; ` +
-        `обратитесь в поддержку @${env.SUPPORT_USERNAME}.`,
-      );
+      await ctx.reply(ctx.t.unmatchedRefundFailed(env.SUPPORT_USERNAME), { reply_markup: orderActions(ctx, true) });
+      return;
     }
+    await ctx.reply(ctx.t.unmatchedRefunded, { reply_markup: orderActions(ctx) });
+  });
+
+  bot.on('callback_query:data', async ctx => {
+    await ctx.answerCallbackQuery();
+    await showMenu(ctx);
   });
 
   return bot;
@@ -204,23 +315,20 @@ async function createActivationInvoice(
   if (!ctx.from) return;
 
   if (!provider.ready) {
-    await ctx.reply(`Оплата пока отключена. ${provider.readinessReason}`);
+    await showScreen(ctx, ctx.t.unavailable, backButton(ctx));
     return;
   }
 
+  let pendingInvoiceId: string | undefined;
   try {
     const target = await provider.inspectTarget(targetTgId);
     if (!Number.isSafeInteger(target.userId) || target.userId <= 0 || target.userId !== targetTgId) {
-      await ctx.reply('Провайдер вернул некорректный ID получателя. Заказ не создан.');
+      await showScreen(ctx, ctx.t.invalidTarget, backButton(ctx));
       return;
     }
 
-    if (!target.canActivate || target.alreadyActive) {
-      await ctx.reply(
-        target.alreadyActive
-          ? 'У получателя уже активирован кошелёк.'
-          : 'Провайдер не подтвердил возможность активации этого пользователя.',
-      );
+    if (!target.canActivate && !target.alreadyActive) {
+      await showScreen(ctx, ctx.t.cannotActivate, orderActions(ctx, true));
       return;
     }
 
@@ -229,26 +337,31 @@ async function createActivationInvoice(
       id: orderId,
       buyerTgId: ctx.from.id,
       targetTgId: target.userId,
+      ...(target.address ? { targetAddress: target.address } : {}),
       expectedStars: env.PRICE_STARS,
       expiresAt: Date.now() + env.ORDER_TTL_MINUTES * 60_000,
       maxPendingOrders: env.MAX_PENDING_ORDERS_PER_USER,
     });
 
+    pendingInvoiceId = order.id;
+    const recipient = target.username ? `@${target.username}` : `ID ${target.userId}`;
+    const title = target.alreadyActive ? ctx.t.topUpTitle : ctx.t.invoiceTitle;
     await ctx.replyWithInvoice(
-      `Активация Telegram Wallet для ${target.username ? `@${target.username}` : `ID ${target.userId}`}`,
-      'Активация кошелька Telegram.',
+      title,
+      ctx.t.invoiceDescription(recipient, env.ACTIVATION_AMOUNT_GRAM, env.ORDER_TTL_MINUTES),
       order.id,
       'XTR',
-      [{ label: 'Активация Telegram Wallet', amount: env.PRICE_STARS }],
+      [{ label: title, amount: order.expectedStars }],
       { provider_token: '' },
     );
   } catch (error) {
+    if (pendingInvoiceId) database.expireUndeliveredInvoice(pendingInvoiceId);
     const message = error instanceof Error ? error.message : String(error);
     if (message === 'PENDING_ORDER_LIMIT') {
-      await ctx.reply('У вас уже есть максимальное количество незавершённых заказов.');
+      await showScreen(ctx, ctx.t.pendingLimit, orderActions(ctx));
       return;
     }
     logger.warn({ targetTgId, error }, 'Could not prepare activation invoice');
-    await ctx.reply('Не удалось подготовить заказ. Проверьте ID получателя или обратитесь в поддержку.');
+    await showScreen(ctx, ctx.t.invoiceFailed, orderActions(ctx, true));
   }
 }

@@ -9,6 +9,7 @@ const MAX_BACKOFF_MS = 5 * 60_000;
 export interface FulfillmentHooks {
   onCompleted(order: Order, transactionRef: string): Promise<void>;
   onFailed(order: Order, reason: string): Promise<void>;
+  onReviewRequired(order: Order): Promise<void>;
 }
 
 export class FulfillmentWorker {
@@ -28,9 +29,10 @@ export class FulfillmentWorker {
     logger.info('Fulfillment worker started');
   }
 
-  public stop(): void {
+  public async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    while (this.running) await Bun.sleep(100);
   }
 
   public wakeUp(): void {
@@ -38,12 +40,12 @@ export class FulfillmentWorker {
   }
 
   private async tick(): Promise<void> {
-    if (this.running || !this.provider.ready) return;
+    if (!this.timer || this.running) return;
     this.running = true;
 
     try {
       this.database.expireOldOrders();
-      while (this.provider.ready) {
+      while (this.timer && this.provider.ready) {
         const order = this.database.claimNextPaidOrder();
         if (!order) break;
         await this.processOrder(order);
@@ -52,6 +54,15 @@ export class FulfillmentWorker {
       logger.error({ error }, 'Unexpected fulfillment loop error');
     } finally {
       this.running = false;
+    }
+  }
+
+  private async requestReview(order: Order, reason: string): Promise<void> {
+    this.database.markOrderReconciliationRequired(order.id, reason);
+    try {
+      await this.hooks.onReviewRequired(order);
+    } catch (notificationError) {
+      logger.warn({ orderId: order.id, notificationError }, 'Could not notify buyer about pending transfer verification');
     }
   }
 
@@ -73,8 +84,8 @@ export class FulfillmentWorker {
       // Unknown errors may happen after a network request reached the provider.
       // Do not assume "not sent" and do not issue a refund automatically.
       if (!(error instanceof ActivationError) || error.deliveryState === 'unknown') {
-        this.database.markOrderReconciliationRequired(order.id, reason);
-        logger.error({ orderId: order.id, error }, 'Activation outcome is unknown; automatic retry blocked');
+        logger.error({ orderId: order.id, status: 'RECONCILIATION_REQUIRED', error }, 'Требуется сверка, повторная отправка заблокирована');
+        await this.requestReview(order, reason);
         return;
       }
 
@@ -95,8 +106,8 @@ export class FulfillmentWorker {
     }
 
     if (!transactionRef) {
-      this.database.markOrderReconciliationRequired(
-        order.id,
+      await this.requestReview(
+        order,
         'Provider returned no verifiable transaction reference.',
       );
       return;
@@ -107,14 +118,15 @@ export class FulfillmentWorker {
     } catch (error) {
       // The external transfer may already be final. Keep this order for manual
       // reconciliation rather than trying to send again or refunding blindly.
-      this.database.markOrderReconciliationRequired(
-        order.id,
+      await this.requestReview(
+        order,
         `Transfer may have succeeded but local completion could not be saved: ${String(error)}`,
       );
       logger.fatal({ orderId: order.id, error }, 'Could not persist successful activation');
       return;
     }
 
+    logger.info({ orderId: order.id, status: 'COMPLETED', transactionRef }, 'Заказ выполнен');
     try {
       await this.hooks.onCompleted(order, transactionRef);
     } catch (notificationError) {
