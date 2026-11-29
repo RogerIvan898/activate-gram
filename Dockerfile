@@ -11,6 +11,7 @@ ENV NODE_ENV=production
 COPY --from=build /app/node_modules ./node_modules
 COPY package*.json ./
 COPY tsconfig.json ./
+COPY index.js ./
 COPY src ./src
 COPY scripts ./scripts
 RUN mkdir -p /app/data && chown node:node /app/data
@@ -18,4 +19,4 @@ USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 8080) + '/healthz').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
-CMD ["node", "--import", "tsx", "src/index.ts"]
+CMD ["node", "index.js"]

@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
+  "main": "index.js",
   "engines": {
     "node": "^20.19.0 || ^22.12.0 || ^24.0.0"
   },
@@ -10,10 +11,10 @@
     "telegram-description": "tsx scripts/telegram-description.ts",
     "telegram-session": "tsx scripts/telegram-session.ts",
     "dev": "tsx watch src/index.ts",
-    "start": "tsx src/index.ts",
+    "start": "node index.js",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --config tests/vitest.config.ts",
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {

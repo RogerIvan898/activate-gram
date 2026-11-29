@@ -33,6 +33,7 @@ Send `/start` to choose English, Русский, or 简体中文 (Simplified Chi
 | --- | --- |
 | Установка | `npm ci` |
 | Команда запуска | `npm start` |
+| Файл запуска (если панель выбирает файл) | `index.js` в корне проекта |
 | Сборка | Для `npm start` отдельная сборка не требуется. Для запуска JavaScript выполните `npm ci --include=dev`, затем `npm run build` и запускайте `node dist/index.js`. |
 | Проверка доступности | `GET /healthz` на порту из `PORT` (по умолчанию 8080) |
 | Хранилище | Постоянный том для SQLite и журнала. Укажите в `DB_PATH` путь к файлу на этом томе, например `/app/data/activator.db`. |
