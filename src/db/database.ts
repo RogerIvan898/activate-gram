@@ -1,0 +1,442 @@
+import { mkdirSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { Database } from 'bun:sqlite';
+import { logger } from '../utils/logger';
+
+export type OrderStatus =
+  | 'PENDING_PAYMENT'
+  | 'PAID'
+  | 'PROCESSING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'REFUND_REQUIRED'
+  | 'REFUNDED'
+  | 'EXPIRED'
+  | 'RECONCILIATION_REQUIRED';
+
+interface OrderRow {
+  id: string;
+  buyer_tg_id: number;
+  target_tg_id: number;
+  status: OrderStatus;
+  expected_stars: number;
+  payment_ref: string | null;
+  activation_ref: string | null;
+  error_message: string | null;
+  retry_count: number;
+  next_retry_at: number;
+  checkout_approved_at: number | null;
+  expires_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface Order {
+  id: string;
+  buyerTgId: number;
+  targetTgId: number;
+  status: OrderStatus;
+  expectedStars: number;
+  paymentRef: string | null;
+  activationRef: string | null;
+  errorMessage: string | null;
+  retryCount: number;
+  nextRetryAt: number;
+  checkoutApprovedAt: number | null;
+  expiresAt: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface NewOrder {
+  id: string;
+  buyerTgId: number;
+  targetTgId: number;
+  expectedStars: number;
+  expiresAt: number;
+  maxPendingOrders: number;
+}
+
+export type CheckoutApproval = 'approved' | 'not_found' | 'wrong_buyer' | 'wrong_amount' | 'wrong_currency' | 'not_payable' | 'expired';
+export type PaymentConfirmation = 'paid' | 'duplicate' | 'not_found' | 'wrong_buyer' | 'wrong_amount' | 'wrong_currency' | 'not_approved' | 'already_processed';
+
+function fromRow(row: OrderRow): Order {
+  return {
+    id: row.id,
+    buyerTgId: row.buyer_tg_id,
+    targetTgId: row.target_tg_id,
+    status: row.status,
+    expectedStars: row.expected_stars,
+    paymentRef: row.payment_ref,
+    activationRef: row.activation_ref,
+    errorMessage: row.error_message,
+    retryCount: row.retry_count,
+    nextRetryAt: row.next_retry_at,
+    checkoutApprovedAt: row.checkout_approved_at,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export class AppDatabase {
+  private readonly sql: Database;
+
+  public constructor(dbPath: string) {
+    const resolvedPath = dbPath === ':memory:' ? dbPath : isAbsolute(dbPath) ? dbPath : resolve(dbPath);
+
+    if (resolvedPath !== ':memory:') {
+      mkdirSync(dirname(resolvedPath), { recursive: true });
+    }
+
+    this.sql = new Database(resolvedPath, { create: true, strict: true });
+    this.sql.exec('PRAGMA journal_mode = WAL;');
+    this.sql.exec('PRAGMA synchronous = NORMAL;');
+    this.sql.exec('PRAGMA foreign_keys = ON;');
+    this.sql.exec('PRAGMA busy_timeout = 5000;');
+    this.migrate();
+  }
+
+  private migrate(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS orders (
+        id TEXT PRIMARY KEY,
+        buyer_tg_id INTEGER NOT NULL,
+        target_tg_id INTEGER NOT NULL,
+        status TEXT NOT NULL CHECK(status IN (
+          'PENDING_PAYMENT', 'PAID', 'PROCESSING', 'COMPLETED', 'FAILED',
+          'REFUND_REQUIRED', 'REFUNDED', 'EXPIRED', 'RECONCILIATION_REQUIRED'
+        )),
+        expected_stars INTEGER NOT NULL CHECK(expected_stars > 0),
+        payment_ref TEXT UNIQUE,
+        activation_ref TEXT,
+        error_message TEXT,
+        retry_count INTEGER NOT NULL DEFAULT 0,
+        next_retry_at INTEGER NOT NULL DEFAULT 0,
+        checkout_approved_at INTEGER,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_orders_worker
+        ON orders(status, next_retry_at, created_at);
+      CREATE INDEX IF NOT EXISTS idx_orders_buyer
+        ON orders(buyer_tg_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_orders_expiry
+        ON orders(status, expires_at);
+
+      CREATE TABLE IF NOT EXISTS payment_exceptions (
+        charge_id TEXT PRIMARY KEY,
+        invoice_payload TEXT NOT NULL,
+        buyer_tg_id INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        total_amount INTEGER NOT NULL,
+        reason TEXT NOT NULL,
+        refund_status TEXT NOT NULL CHECK(refund_status IN ('PENDING', 'REFUNDED', 'FAILED')),
+        refund_error TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    `);
+
+    // Never blindly replay an external transfer after a crash. It may have
+    // reached the chain before the process died but before COMPLETED was saved.
+    const recovery = this.sql
+      .query("UPDATE orders SET status = 'RECONCILIATION_REQUIRED', error_message = ?, updated_at = ? WHERE status = 'PROCESSING'")
+      .run('Process restarted during fulfillment; verify the external transaction before retrying.', Date.now());
+
+    if (recovery.changes > 0) {
+      logger.error({ orders: recovery.changes }, 'Moved interrupted orders to reconciliation');
+    }
+  }
+
+  public createPendingOrder(input: NewOrder): Order {
+    const now = Date.now();
+    const create = this.sql.transaction(() => {
+      const countRow = this.sql
+        .query<{ count: number }, [number, number]>(
+          "SELECT COUNT(*) AS count FROM orders WHERE buyer_tg_id = ? AND status = 'PENDING_PAYMENT' AND expires_at > ?",
+        )
+        .get(input.buyerTgId, now);
+
+      if ((countRow?.count ?? 0) >= input.maxPendingOrders) {
+        throw new Error('PENDING_ORDER_LIMIT');
+      }
+
+      this.sql
+        .query(
+          `INSERT INTO orders (
+            id, buyer_tg_id, target_tg_id, status, expected_stars,
+            expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, 'PENDING_PAYMENT', ?, ?, ?, ?)`,
+        )
+        .run(input.id, input.buyerTgId, input.targetTgId, input.expectedStars, input.expiresAt, now, now);
+
+      const row = this.getOrderById(input.id);
+      if (!row) throw new Error('ORDER_INSERT_FAILED');
+    });
+
+    create.immediate();
+    const createdOrder = this.getOrderById(input.id);
+    if (!createdOrder) throw new Error('ORDER_INSERT_FAILED');
+    return createdOrder;
+  }
+
+  public getOrderById(id: string): Order | null {
+    const row = this.sql.query<OrderRow, [string]>('SELECT * FROM orders WHERE id = ?').get(id);
+    return row ? fromRow(row) : null;
+  }
+
+  public getRecentOrdersByBuyer(buyerTgId: number, limit = 5): Order[] {
+    const rows = this.sql
+      .query<OrderRow, [number, number]>(
+        'SELECT * FROM orders WHERE buyer_tg_id = ? ORDER BY created_at DESC LIMIT ?',
+      )
+      .all(buyerTgId, Math.max(1, Math.min(20, limit)));
+    return rows.map(fromRow);
+  }
+
+  public approveCheckout(input: {
+    orderId: string;
+    buyerTgId: number;
+    currency: string;
+    totalAmount: number;
+  }): CheckoutApproval {
+    const order = this.getOrderById(input.orderId);
+    if (!order) return 'not_found';
+    if (order.buyerTgId !== input.buyerTgId) return 'wrong_buyer';
+    if (input.currency !== 'XTR') return 'wrong_currency';
+    if (input.totalAmount !== order.expectedStars) return 'wrong_amount';
+    if (order.status !== 'PENDING_PAYMENT') return 'not_payable';
+    if (order.expiresAt <= Date.now()) return 'expired';
+
+    const result = this.sql
+      .query(
+        `UPDATE orders SET checkout_approved_at = ?, updated_at = ?
+         WHERE id = ? AND status = 'PENDING_PAYMENT' AND buyer_tg_id = ? AND expires_at > ?`,
+      )
+      .run(Date.now(), Date.now(), input.orderId, input.buyerTgId, Date.now());
+
+    return result.changes === 1 ? 'approved' : 'not_payable';
+  }
+
+  public confirmStarsPayment(input: {
+    orderId: string;
+    buyerTgId: number;
+    currency: string;
+    totalAmount: number;
+    chargeId: string;
+  }): PaymentConfirmation {
+    const order = this.getOrderById(input.orderId);
+    if (!order) return 'not_found';
+
+    if (order.paymentRef === input.chargeId && order.status !== 'PENDING_PAYMENT') {
+      return 'duplicate';
+    }
+    if (order.buyerTgId !== input.buyerTgId) return 'wrong_buyer';
+    if (input.currency !== 'XTR') return 'wrong_currency';
+    if (input.totalAmount !== order.expectedStars) return 'wrong_amount';
+    if (order.status !== 'PENDING_PAYMENT') return 'already_processed';
+    if (order.checkoutApprovedAt === null) return 'not_approved';
+
+    const now = Date.now();
+    if (order.checkoutApprovedAt < now - 15 * 60_000) return 'not_approved';
+    try {
+      const result = this.sql
+        .query(
+          `UPDATE orders SET status = 'PAID', payment_ref = ?, error_message = NULL, updated_at = ?
+           WHERE id = ? AND status = 'PENDING_PAYMENT' AND checkout_approved_at IS NOT NULL`,
+        )
+        .run(input.chargeId, now, input.orderId);
+      return result.changes === 1 ? 'paid' : 'already_processed';
+    } catch (error) {
+      // A charge id already attached to another order is not a new payment.
+      if (this.getOrderByPaymentRef(input.chargeId)) return 'duplicate';
+      throw error;
+    }
+  }
+
+  public recordPaymentException(input: {
+    chargeId: string;
+    invoicePayload: string;
+    buyerTgId: number;
+    currency: string;
+    totalAmount: number;
+    reason: string;
+  }): boolean {
+    // Never initiate a refund for a charge already associated with a valid order.
+    if (this.getOrderByPaymentRef(input.chargeId)) return false;
+
+    const now = Date.now();
+    const result = this.sql
+      .query(
+        `INSERT INTO payment_exceptions (
+          charge_id, invoice_payload, buyer_tg_id, currency, total_amount, reason,
+          refund_status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)
+        ON CONFLICT(charge_id) DO NOTHING`,
+      )
+      .run(
+        input.chargeId,
+        input.invoicePayload,
+        input.buyerTgId,
+        input.currency,
+        input.totalAmount,
+        input.reason.slice(0, 1000),
+        now,
+        now,
+      );
+    return result.changes === 1;
+  }
+
+  public markPaymentExceptionRefunded(chargeId: string): void {
+    this.sql
+      .query(
+        `UPDATE payment_exceptions SET refund_status = 'REFUNDED', refund_error = NULL, updated_at = ?
+         WHERE charge_id = ? AND refund_status = 'PENDING'`,
+      )
+      .run(Date.now(), chargeId);
+  }
+
+  public markPaymentExceptionRefundFailed(chargeId: string, error: string): void {
+    this.sql
+      .query(
+        `UPDATE payment_exceptions SET refund_status = 'FAILED', refund_error = ?, updated_at = ?
+         WHERE charge_id = ? AND refund_status = 'PENDING'`,
+      )
+      .run(error.slice(0, 1000), Date.now(), chargeId);
+  }
+
+  public countUnresolvedPaymentExceptions(): number {
+    const row = this.sql
+      .query<{ count: number }, []>(
+        `SELECT COUNT(*) AS count FROM payment_exceptions WHERE refund_status != 'REFUNDED'`,
+      )
+      .get();
+    return row?.count ?? 0;
+  }
+
+  private getOrderByPaymentRef(paymentRef: string): Order | null {
+    const row = this.sql
+      .query<OrderRow, [string]>('SELECT * FROM orders WHERE payment_ref = ?')
+      .get(paymentRef);
+    return row ? fromRow(row) : null;
+  }
+
+  public claimNextPaidOrder(): Order | null {
+    let claimedOrderId: string | null = null;
+    const claim = this.sql.transaction(() => {
+      const now = Date.now();
+      const row = this.sql
+        .query<OrderRow, [number]>(
+          "SELECT * FROM orders WHERE status = 'PAID' AND next_retry_at <= ? ORDER BY created_at ASC LIMIT 1",
+        )
+        .get(now);
+      if (!row) return;
+
+      const updated = this.sql
+        .query("UPDATE orders SET status = 'PROCESSING', updated_at = ? WHERE id = ? AND status = 'PAID'")
+        .run(now, row.id);
+      if (updated.changes !== 1) return;
+      claimedOrderId = row.id;
+    });
+
+    claim.immediate();
+    return claimedOrderId ? this.getOrderById(claimedOrderId) : null;
+  }
+
+  public markOrderCompleted(orderId: string, transactionRef: string): void {
+    const result = this.sql
+      .query(
+        `UPDATE orders SET status = 'COMPLETED', activation_ref = ?, error_message = NULL, updated_at = ?
+         WHERE id = ? AND status = 'PROCESSING'`,
+      )
+      .run(transactionRef, Date.now(), orderId);
+    if (result.changes !== 1) throw new Error(`Could not complete order ${orderId}`);
+  }
+
+  public scheduleOrderRetry(orderId: string, retryCount: number, nextRetryAt: number, error: string): void {
+    this.sql
+      .query(
+        `UPDATE orders SET status = 'PAID', retry_count = ?, next_retry_at = ?, error_message = ?, updated_at = ?
+         WHERE id = ? AND status = 'PROCESSING'`,
+      )
+      .run(retryCount, nextRetryAt, error.slice(0, 1000), Date.now(), orderId);
+  }
+
+  public markOrderFailed(orderId: string, error: string): void {
+    this.sql
+      .query(
+        `UPDATE orders SET status = 'FAILED', error_message = ?, updated_at = ?
+         WHERE id = ? AND status = 'PROCESSING'`,
+      )
+      .run(error.slice(0, 1000), Date.now(), orderId);
+  }
+
+  public markOrderReconciliationRequired(orderId: string, error: string): void {
+    this.sql
+      .query(
+        `UPDATE orders SET status = 'RECONCILIATION_REQUIRED', error_message = ?, updated_at = ?
+         WHERE id = ? AND status = 'PROCESSING'`,
+      )
+      .run(error.slice(0, 1000), Date.now(), orderId);
+  }
+
+  public markRefundRequired(orderId: string, error: string): void {
+    this.sql
+      .query(
+        `UPDATE orders SET status = 'REFUND_REQUIRED', error_message = ?, updated_at = ?
+         WHERE id = ? AND status = 'FAILED'`,
+      )
+      .run(error.slice(0, 1000), Date.now(), orderId);
+  }
+
+  public markOrderRefunded(orderId: string): void {
+    this.sql
+      .query(
+        `UPDATE orders SET status = 'REFUNDED', error_message = NULL, updated_at = ?
+         WHERE id = ? AND status IN ('FAILED', 'REFUND_REQUIRED')`,
+      )
+      .run(Date.now(), orderId);
+  }
+
+  public expireOldOrders(): number {
+    const result = this.sql
+      .query(
+        `UPDATE orders SET status = 'EXPIRED', updated_at = ?
+         WHERE status = 'PENDING_PAYMENT' AND expires_at <= ?
+           AND (checkout_approved_at IS NULL OR checkout_approved_at <= ?)`,
+      )
+      .run(Date.now(), Date.now(), Date.now() - 15 * 60_000);
+    return result.changes;
+  }
+
+  public getStats(): Record<OrderStatus, number> & { total: number } {
+    const rows = this.sql
+      .query<{ status: OrderStatus; count: number }, []>('SELECT status, COUNT(*) AS count FROM orders GROUP BY status')
+      .all();
+    const stats: Record<OrderStatus, number> & { total: number } = {
+      PENDING_PAYMENT: 0,
+      PAID: 0,
+      PROCESSING: 0,
+      COMPLETED: 0,
+      FAILED: 0,
+      REFUND_REQUIRED: 0,
+      REFUNDED: 0,
+      EXPIRED: 0,
+      RECONCILIATION_REQUIRED: 0,
+      total: 0,
+    };
+
+    for (const row of rows) {
+      stats[row.status] = row.count;
+      stats.total += row.count;
+    }
+    return stats;
+  }
+
+  public close(): void {
+    this.sql.close();
+  }
+}
