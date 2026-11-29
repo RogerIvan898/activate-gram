@@ -1,6 +1,6 @@
-import { expect, test } from 'bun:test';
+import { expect, test } from 'vitest';
 import axios, { AxiosError, type AxiosAdapter } from 'axios';
-import { tonCenterTransport } from '../src/activation/toncenter-transport';
+import { tonCenterTransport } from '../src/activation/toncenter-transport.js';
 
 test('concurrent SDK reads are paced and retry after a shared 429 cooldown', async () => {
   const calls: { method: string; time: number }[] = [];

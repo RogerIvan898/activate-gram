@@ -1,11 +1,11 @@
-import { expect, test } from 'bun:test';
+import { expect, test } from 'vitest';
 import { Address, comment, toNano } from '@ton/core';
 import { keyPairFromSeed } from '@ton/crypto';
 import { Blockchain } from '@ton/sandbox';
 import { WalletContractV4 } from '@ton/ton';
-import { WalletTg } from '../src/activation/wallet-tg';
-import { AppDatabase } from '../src/db/database';
-import { confirmsActivation, recipientInit, TonActivationProvider } from '../src/activation/ton-provider';
+import { WalletTg } from '../src/activation/wallet-tg.js';
+import { AppDatabase } from '../src/db/database.js';
+import { confirmsActivation, recipientInit, TonActivationProvider } from '../src/activation/ton-provider.js';
 
 test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction and handles a lost send acknowledgement exactly once', async version => {
   const blockchain = await Blockchain.create();

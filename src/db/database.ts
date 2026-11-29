@@ -1,8 +1,8 @@
 import { mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { Database } from 'bun:sqlite';
-import type { Language } from '../bot/messages';
-import { logger } from '../utils/logger';
+import Database from 'better-sqlite3';
+import type { Language } from '../bot/messages.js';
+import { logger } from '../utils/logger.js';
 
 export type OrderStatus =
   | 'PENDING_PAYMENT'
@@ -82,7 +82,7 @@ function fromRow(row: OrderRow): Order {
 }
 
 export class AppDatabase {
-  private readonly sql: Database;
+  private readonly sql: Database.Database;
 
   public constructor(dbPath: string) {
     const resolvedPath = dbPath === ':memory:' ? dbPath : isAbsolute(dbPath) ? dbPath : resolve(dbPath);
@@ -91,7 +91,7 @@ export class AppDatabase {
       mkdirSync(dirname(resolvedPath), { recursive: true });
     }
 
-    this.sql = new Database(resolvedPath, { create: true, strict: true });
+    this.sql = new Database(resolvedPath);
     this.sql.exec('PRAGMA journal_mode = WAL;');
     this.sql.exec('PRAGMA synchronous = NORMAL;');
     this.sql.exec('PRAGMA foreign_keys = ON;');
@@ -157,7 +157,7 @@ export class AppDatabase {
     `);
 
     this.sql.transaction(() => {
-      const oldSchema = this.sql.query<{ sql: string }, []>(
+      const oldSchema = this.sql.prepare<[], { sql: string }>(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='activation_submissions'",
       ).get()?.sql;
       if (!oldSchema || !/address\s+TEXT\s+NOT NULL\s+UNIQUE/i.test(oldSchema)) return;
@@ -170,12 +170,12 @@ export class AppDatabase {
     }).immediate();
 
     // Older versions queued promotional transfers without a Stars payment.
-    this.sql.query("UPDATE orders SET status = 'FAILED', updated_at = ? WHERE status = 'PAID' AND payment_ref IS NULL").run(Date.now());
+    this.sql.prepare("UPDATE orders SET status = 'FAILED', updated_at = ? WHERE status = 'PAID' AND payment_ref IS NULL").run(Date.now());
 
     // Never blindly replay an external transfer after a crash. It may have
     // reached the chain before the process died but before COMPLETED was saved.
     const recovery = this.sql
-      .query("UPDATE orders SET status = 'RECONCILIATION_REQUIRED', error_message = ?, updated_at = ? WHERE status = 'PROCESSING'")
+      .prepare("UPDATE orders SET status = 'RECONCILIATION_REQUIRED', error_message = ?, updated_at = ? WHERE status = 'PROCESSING'")
       .run('Process restarted during fulfillment; verify the external transaction before retrying.', Date.now());
 
     if (recovery.changes > 0) {
@@ -185,13 +185,13 @@ export class AppDatabase {
 
   public getLanguage(userId: number): Language {
     const row = this.sql
-      .query<{ language: Language }, [number]>('SELECT language FROM user_languages WHERE user_id = ?')
+      .prepare<[number], { language: Language }>('SELECT language FROM user_languages WHERE user_id = ?')
       .get(userId);
     return row?.language ?? 'ru';
   }
 
   public setLanguage(userId: number, language: Language): void {
-    this.sql.query(
+    this.sql.prepare(
       `INSERT INTO user_languages (user_id, language) VALUES (?, ?)
        ON CONFLICT(user_id) DO UPDATE SET language = excluded.language`,
     ).run(userId, language);
@@ -201,7 +201,7 @@ export class AppDatabase {
     const now = Date.now();
     const create = this.sql.transaction(() => {
       const countRow = this.sql
-        .query<{ count: number }, [number, number]>(
+        .prepare<[number, number], { count: number }>(
           "SELECT COUNT(*) AS count FROM orders WHERE buyer_tg_id = ? AND status = 'PENDING_PAYMENT' AND expires_at > ?",
         )
         .get(input.buyerTgId, now);
@@ -211,7 +211,7 @@ export class AppDatabase {
       }
 
       this.sql
-        .query(
+        .prepare(
           `INSERT INTO orders (
             id, buyer_tg_id, target_tg_id, status, expected_stars,
             expires_at, created_at, updated_at
@@ -221,7 +221,7 @@ export class AppDatabase {
 
       const row = this.getOrderById(input.id);
       if (input.targetAddress) {
-        this.sql.query('INSERT INTO activation_targets VALUES (?, ?)').run(input.id, input.targetAddress);
+        this.sql.prepare('INSERT INTO activation_targets VALUES (?, ?)').run(input.id, input.targetAddress);
       }
       if (!row) throw new Error('ORDER_INSERT_FAILED');
     });
@@ -233,32 +233,32 @@ export class AppDatabase {
   }
 
   public getOrderById(id: string): Order | null {
-    const row = this.sql.query<OrderRow, [string]>('SELECT * FROM orders WHERE id = ?').get(id);
+    const row = this.sql.prepare<[string], OrderRow>('SELECT * FROM orders WHERE id = ?').get(id);
     return row ? fromRow(row) : null;
   }
 
   public targetAddress(id: string): string | undefined {
-    return this.sql.query<{ address: string }, [string]>('SELECT address FROM activation_targets WHERE order_id = ?').get(id)?.address;
+    return this.sql.prepare<[string], { address: string }>('SELECT address FROM activation_targets WHERE order_id = ?').get(id)?.address;
   }
 
   public submission(id: string) {
-    return this.sql.query<{ sender: string; address: string; amount: string }, [string]>(
+    return this.sql.prepare<[string], { sender: string; address: string; amount: string }>(
       'SELECT sender, address, amount FROM activation_submissions WHERE order_id = ?',
     ).get(id);
   }
 
   public reserveSubmission(id: string, sender: string, seqno: number, address: string, amount: bigint): boolean {
-    return this.sql.query('INSERT INTO activation_submissions VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
+    return this.sql.prepare('INSERT INTO activation_submissions VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING')
       .run(id, sender, seqno, address, amount.toString()).changes === 1;
   }
 
   public reservedSeqno(sender: string, seqno: number): boolean {
-    return !!this.sql.query('SELECT 1 FROM activation_submissions WHERE sender = ? AND seqno = ?').get(sender, seqno);
+    return !!this.sql.prepare('SELECT 1 FROM activation_submissions WHERE sender = ? AND seqno = ?').get(sender, seqno);
   }
 
   public getRecentOrdersByBuyer(buyerTgId: number, limit = 5): Order[] {
     const rows = this.sql
-      .query<OrderRow, [number, number]>(
+      .prepare<[number, number], OrderRow>(
         'SELECT * FROM orders WHERE buyer_tg_id = ? ORDER BY created_at DESC LIMIT ?',
       )
       .all(buyerTgId, Math.max(1, Math.min(20, limit)));
@@ -281,7 +281,7 @@ export class AppDatabase {
     if (order.expiresAt <= Date.now()) return 'expired';
 
     const result = this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET checkout_approved_at = ?, updated_at = ?
          WHERE id = ? AND status = 'PENDING_PAYMENT' AND buyer_tg_id = ? AND expires_at > ?`,
       )
@@ -313,7 +313,7 @@ export class AppDatabase {
     if (order.checkoutApprovedAt < now - 15 * 60_000) return 'not_approved';
     try {
       const result = this.sql
-        .query(
+        .prepare(
           `UPDATE orders SET status = 'PAID', payment_ref = ?, error_message = NULL, updated_at = ?
            WHERE id = ? AND status = 'PENDING_PAYMENT' AND checkout_approved_at IS NOT NULL`,
         )
@@ -339,7 +339,7 @@ export class AppDatabase {
 
     const now = Date.now();
     const result = this.sql
-      .query(
+      .prepare(
         `INSERT INTO payment_exceptions (
           charge_id, invoice_payload, buyer_tg_id, currency, total_amount, reason,
           refund_status, created_at, updated_at
@@ -361,7 +361,7 @@ export class AppDatabase {
 
   public markPaymentExceptionRefunded(chargeId: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE payment_exceptions SET refund_status = 'REFUNDED', refund_error = NULL, updated_at = ?
          WHERE charge_id = ? AND refund_status = 'PENDING'`,
       )
@@ -370,7 +370,7 @@ export class AppDatabase {
 
   public markPaymentExceptionRefundFailed(chargeId: string, error: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE payment_exceptions SET refund_status = 'FAILED', refund_error = ?, updated_at = ?
          WHERE charge_id = ? AND refund_status = 'PENDING'`,
       )
@@ -379,7 +379,7 @@ export class AppDatabase {
 
   public countUnresolvedPaymentExceptions(): number {
     const row = this.sql
-      .query<{ count: number }, []>(
+      .prepare<[], { count: number }>(
         `SELECT COUNT(*) AS count FROM payment_exceptions WHERE refund_status != 'REFUNDED'`,
       )
       .get();
@@ -388,7 +388,7 @@ export class AppDatabase {
 
   private getOrderByPaymentRef(paymentRef: string): Order | null {
     const row = this.sql
-      .query<OrderRow, [string]>('SELECT * FROM orders WHERE payment_ref = ?')
+      .prepare<[string], OrderRow>('SELECT * FROM orders WHERE payment_ref = ?')
       .get(paymentRef);
     return row ? fromRow(row) : null;
   }
@@ -398,14 +398,14 @@ export class AppDatabase {
     const claim = this.sql.transaction(() => {
       const now = Date.now();
       const row = this.sql
-        .query<OrderRow, [number]>(
+        .prepare<[number], OrderRow>(
           "SELECT * FROM orders WHERE status = 'PAID' AND payment_ref IS NOT NULL AND next_retry_at <= ? ORDER BY created_at ASC LIMIT 1",
         )
         .get(now);
       if (!row) return;
 
       const updated = this.sql
-        .query("UPDATE orders SET status = 'PROCESSING', updated_at = ? WHERE id = ? AND status = 'PAID'")
+        .prepare("UPDATE orders SET status = 'PROCESSING', updated_at = ? WHERE id = ? AND status = 'PAID'")
         .run(now, row.id);
       if (updated.changes !== 1) return;
       claimedOrderId = row.id;
@@ -417,7 +417,7 @@ export class AppDatabase {
 
   public markOrderCompleted(orderId: string, transactionRef: string): void {
     const result = this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'COMPLETED', activation_ref = ?, error_message = NULL, updated_at = ?
          WHERE id = ? AND status = 'PROCESSING'`,
       )
@@ -427,7 +427,7 @@ export class AppDatabase {
 
   public scheduleOrderRetry(orderId: string, retryCount: number, nextRetryAt: number, error: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'PAID', retry_count = ?, next_retry_at = ?, error_message = ?, updated_at = ?
          WHERE id = ? AND status = 'PROCESSING'`,
       )
@@ -436,7 +436,7 @@ export class AppDatabase {
 
   public markOrderFailed(orderId: string, error: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'FAILED', error_message = ?, updated_at = ?
          WHERE id = ? AND status = 'PROCESSING'`,
       )
@@ -445,7 +445,7 @@ export class AppDatabase {
 
   public markOrderReconciliationRequired(orderId: string, error: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'RECONCILIATION_REQUIRED', error_message = ?, updated_at = ?
          WHERE id = ? AND status = 'PROCESSING'`,
       )
@@ -454,7 +454,7 @@ export class AppDatabase {
 
   public markRefundRequired(orderId: string, error: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'REFUND_REQUIRED', error_message = ?, updated_at = ?
          WHERE id = ? AND status = 'FAILED'`,
       )
@@ -463,7 +463,7 @@ export class AppDatabase {
 
   public markOrderRefunded(orderId: string): void {
     this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'REFUNDED', error_message = NULL, updated_at = ?
          WHERE id = ? AND status IN ('FAILED', 'REFUND_REQUIRED')`,
       )
@@ -471,7 +471,7 @@ export class AppDatabase {
   }
 
   public expireUndeliveredInvoice(id: string): void {
-    this.sql.query(
+    this.sql.prepare(
       `UPDATE orders SET status = 'EXPIRED', updated_at = ?
        WHERE id = ? AND status = 'PENDING_PAYMENT' AND checkout_approved_at IS NULL`,
     ).run(Date.now(), id);
@@ -479,7 +479,7 @@ export class AppDatabase {
 
   public expireOldOrders(): number {
     const result = this.sql
-      .query(
+      .prepare(
         `UPDATE orders SET status = 'EXPIRED', updated_at = ?
          WHERE status = 'PENDING_PAYMENT' AND expires_at <= ?
            AND (checkout_approved_at IS NULL OR checkout_approved_at <= ?)`,
@@ -490,7 +490,7 @@ export class AppDatabase {
 
   public getStats(): Record<OrderStatus, number> & { total: number } {
     const rows = this.sql
-      .query<{ status: OrderStatus; count: number }, []>('SELECT status, COUNT(*) AS count FROM orders GROUP BY status')
+      .prepare<[], { status: OrderStatus; count: number }>('SELECT status, COUNT(*) AS count FROM orders GROUP BY status')
       .all();
     const stats: Record<OrderStatus, number> & { total: number } = {
       PENDING_PAYMENT: 0,

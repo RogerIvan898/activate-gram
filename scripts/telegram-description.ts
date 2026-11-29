@@ -1,5 +1,5 @@
 import { Api } from 'grammy';
-import { env } from '../src/config/env';
+import { env } from '../src/config/env.js';
 
 const api = new Api(env.BOT_TOKEN);
 const amount = env.ACTIVATION_AMOUNT_GRAM;

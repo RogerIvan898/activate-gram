@@ -1,6 +1,7 @@
-import { ActivationError, type ActivationProvider } from '../activation/provider';
-import type { AppDatabase, Order } from '../db/database';
-import { logger } from '../utils/logger';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { ActivationError, type ActivationProvider } from '../activation/provider.js';
+import type { AppDatabase, Order } from '../db/database.js';
+import { logger } from '../utils/logger.js';
 
 const MAX_RETRIES = 5;
 const BASE_BACKOFF_MS = 3_000;
@@ -32,7 +33,7 @@ export class FulfillmentWorker {
   public async stop(): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    while (this.running) await Bun.sleep(100);
+    while (this.running) await sleep(100);
   }
 
   public wakeUp(): void {

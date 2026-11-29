@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { AppDatabase } from '../src/db/database';
-import { UnconfiguredActivationProvider } from '../src/activation/provider';
-import { FulfillmentWorker } from '../src/worker/fulfillment-worker';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { AppDatabase } from '../src/db/database.js';
+import { UnconfiguredActivationProvider } from '../src/activation/provider.js';
+import { FulfillmentWorker } from '../src/worker/fulfillment-worker.js';
 
 let database: AppDatabase;
 

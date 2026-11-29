@@ -1,12 +1,13 @@
+import 'dotenv/config';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { TelegramClient } from '@mtcute/bun';
+import { TelegramClient } from '@mtcute/node';
 import { renderUnicodeCompact } from 'uqr';
 
-const { TG_API_ID, TG_API_HASH } = Bun.env;
+const { TG_API_ID, TG_API_HASH } = process.env;
 if (!TG_API_ID || !/^[1-9]\d*$/.test(TG_API_ID) || !TG_API_HASH || !/^[0-9a-f]{32}$/i.test(TG_API_HASH)) {
   throw new Error('Сначала заполните TG_API_ID и TG_API_HASH в .env');
 }
-if (Bun.env.MTPROTO_SESSION?.trim()) throw new Error('MTPROTO_SESSION уже заполнена');
+if (process.env.MTPROTO_SESSION?.trim()) throw new Error('MTPROTO_SESSION уже заполнена');
 
 const useQr = process.argv.slice(2).includes('--qr');
 const client = new TelegramClient({ apiId: Number(TG_API_ID), apiHash: TG_API_HASH, storage: ':memory:', disableUpdates: !useQr });

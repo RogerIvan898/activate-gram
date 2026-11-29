@@ -1,7 +1,7 @@
 import pino from 'pino';
 import { createWriteStream, mkdirSync, openSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { env } from '../config/env';
+import { env } from '../config/env.js';
 
 const outputs = pino.multistream([{ level: 'trace', stream: process.stdout }]);
 const secrets = [env.BOT_TOKEN, env.MTPROTO_SESSION, env.TG_API_HASH, env.TONCENTER_API_KEY, env.TON_SENDER_MNEMONIC]

@@ -1,4 +1,4 @@
-import type { CheckoutApproval, OrderStatus } from '../db/database';
+import type { CheckoutApproval, OrderStatus } from '../db/database.js';
 
 export const languages = ['en', 'ru', 'zh'] as const;
 export type Language = typeof languages[number];

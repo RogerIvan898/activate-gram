@@ -1,9 +1,9 @@
 import { Bot, GrammyError, InlineKeyboard, session, type Context, type SessionFlavor } from 'grammy';
-import { env } from '../config/env';
-import type { ActivationProvider } from '../activation/provider';
-import { AppDatabase } from '../db/database';
-import { logger } from '../utils/logger';
-import { languages, languageNames, messages, type Messages } from './messages';
+import { env } from '../config/env.js';
+import type { ActivationProvider } from '../activation/provider.js';
+import { AppDatabase } from '../db/database.js';
+import { logger } from '../utils/logger.js';
+import { languages, languageNames, messages, type Messages } from './messages.js';
 
 interface SessionData {
   awaitingTargetId: boolean;

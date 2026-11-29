@@ -1,14 +1,15 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Address, beginCell, Cell, comment, contractAddress, external, internal, SendMode, storeMessage, toNano, type Transaction } from '@ton/core';
-import { tonCenterTransport } from './toncenter-transport';
-import { WalletTg, walletTgInit } from './wallet-tg';
+import { tonCenterTransport } from './toncenter-transport.js';
+import { WalletTg, walletTgInit } from './wallet-tg.js';
 import { mnemonicToPrivateKey } from '@ton/crypto';
 import { TonClient, WalletContractV4 } from '@ton/ton';
-import { TelegramClient } from '@mtcute/bun';
+import { TelegramClient } from '@mtcute/node';
 import { Api } from 'grammy';
-import { env } from '../config/env';
-import type { AppDatabase } from '../db/database';
-import { ActivationError, type ActivationProvider, type ActivationTarget } from './provider';
-import { logger } from '../utils/logger';
+import { env } from '../config/env.js';
+import type { AppDatabase } from '../db/database.js';
+import { ActivationError, type ActivationProvider, type ActivationTarget } from './provider.js';
+import { logger } from '../utils/logger.js';
 
 // Mainnet WalletTg trampoline and initial storage layout from the TON WalletTg integration guide.
 const feeReserve = toNano('0.05');
@@ -191,7 +192,7 @@ export class TonActivationProvider implements ActivationProvider {
         logger.info({ orderId, polls, readErrors, elapsedMs: Date.now() - started }, 'Подтверждения пока нет');
         nextProgress = Date.now() + 15_000;
       }
-      await Bun.sleep(3000);
+      await sleep(3000);
     } while (Date.now() < deadline);
     logger.warn({ orderId, polls, readErrors, elapsedMs: Date.now() - started }, 'Истекло время проверки транзакции');
     throw new ActivationError('Recipient transaction has not been confirmed', 'permanent', 'unknown');

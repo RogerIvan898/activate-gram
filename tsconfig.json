@@ -14,7 +14,7 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
     "verbatimModuleSyntax": true,
-    "types": ["bun-types"],
+    "types": ["node"],
     "noEmit": true
   },
   "include": ["src/**/*.ts", "scripts/**/*.ts", "tests/**/*.ts"]

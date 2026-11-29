@@ -1,13 +1,13 @@
-import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, vi, test } from 'vitest';
 import { unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Transformer } from 'grammy';
 import type { Update } from 'grammy/types';
-import { UnconfiguredActivationProvider, type ActivationProvider } from '../src/activation/provider';
-import { createBot } from '../src/bot/bot';
-import { AppDatabase } from '../src/db/database';
-import { env } from '../src/config/env';
+import { UnconfiguredActivationProvider, type ActivationProvider } from '../src/activation/provider.js';
+import { createBot } from '../src/bot/bot.js';
+import { AppDatabase } from '../src/db/database.js';
+import { env } from '../src/config/env.js';
 
 let db: AppDatabase;
 const actualAdmins = env.ADMIN_IDS;
@@ -105,7 +105,7 @@ test('private restart sends a fresh language picker after blocking, unblocking o
   expect(await bot.send({ message: { ...message, text: '123' } })).toBeUndefined();
   expect(db.getLanguage(from.id)).toBe('en');
 
-  const language = spyOn(db, 'getLanguage').mockImplementation(() => { throw new Error('Database unavailable'); });
+  const language = vi.spyOn(db, 'getLanguage').mockImplementation(() => { throw new Error('Database unavailable'); });
   try {
     expect(await bot.command('/start')).toMatchObject(picker);
     bot.editFailure.description = 'Bad Request: message is not modified';

@@ -1,12 +1,14 @@
-import { env } from './config/env';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { env } from './config/env.js';
 import { InlineKeyboard } from 'grammy';
-import { UnconfiguredActivationProvider } from './activation/provider';
-import { connectTonProvider, SenderConfigurationError } from './activation/ton-provider';
-import { createBot } from './bot/bot';
-import { messages } from './bot/messages';
-import { AppDatabase } from './db/database';
-import { FulfillmentWorker } from './worker/fulfillment-worker';
-import { enableFileLogging, logger } from './utils/logger';
+import { UnconfiguredActivationProvider } from './activation/provider.js';
+import { connectTonProvider, SenderConfigurationError } from './activation/ton-provider.js';
+import { createBot } from './bot/bot.js';
+import { messages } from './bot/messages.js';
+import { AppDatabase } from './db/database.js';
+import { FulfillmentWorker } from './worker/fulfillment-worker.js';
+import { enableFileLogging, logger } from './utils/logger.js';
 
 async function main(): Promise<void> {
   enableFileLogging();
@@ -63,25 +65,23 @@ async function main(): Promise<void> {
     },
   });
 
-  const server = Bun.serve({
-    port: env.PORT,
-    fetch(request) {
-      const url = new URL(request.url);
-      if (request.method === 'GET' && url.pathname === '/healthz') {
-        return Response.json({ status: 'ok', uptime: process.uptime() });
-      }
-      if (request.method === 'GET' && url.pathname === '/readyz') {
-        return Response.json(
-          { ready: provider.ready, reason: provider.readinessReason },
-          { status: provider.ready ? 200 : 503 },
-        );
-      }
-      return new Response('Not found', { status: 404 });
-    },
+  const server = createServer((request, response) => {
+    const path = request.url?.split('?', 1)[0];
+    if (request.method !== 'GET' || (path !== '/healthz' && path !== '/readyz')) {
+      response.writeHead(404).end('Not found');
+      return;
+    }
+    const ready = provider.ready;
+    response.writeHead(path === '/readyz' && !ready ? 503 : 200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(path === '/healthz'
+      ? { status: 'ok', uptime: process.uptime() }
+      : { ready, reason: provider.readinessReason }));
   });
+  server.listen(env.PORT, '0.0.0.0');
+  await once(server, 'listening');
 
   worker.start();
-  logger.info({ port: server.port, providerReady: provider.ready }, 'HTTP health server started');
+  logger.info({ port: env.PORT, providerReady: provider.ready }, 'HTTP health server started');
   if (!provider.ready) {
     logger.error({ reason: provider.readinessReason }, 'Checkout is disabled; no payments will be accepted');
   }
@@ -93,7 +93,8 @@ async function main(): Promise<void> {
     logger.info({ signal }, 'Shutting down');
     await Promise.all([worker.stop(), bot.stop()]);
     await connection?.close();
-    server.stop(true);
+    server.close();
+    server.closeAllConnections();
     database.close();
   };
 

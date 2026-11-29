@@ -1,5 +1,6 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import axios, { type AxiosAdapter } from 'axios';
-import { logger } from '../utils/logger';
+import { logger } from '../utils/logger.js';
 
 const reads = new Set(['getAddressInformation', 'getTransactions', 'runGetMethod']);
 
@@ -25,7 +26,7 @@ export function tonCenterTransport(
         const wait = nextRequest - Date.now();
         // Do not hold a worker or a signed message through a long server cooldown.
         if (wait > 15_000) throw new Error('TON Center rate limit: retry after ' + Math.ceil(wait / 1000) + 's');
-        if (wait > 0) await Bun.sleep(wait);
+        if (wait > 0) await sleep(wait);
         try {
           return await dispatch(config);
         } catch (error) {

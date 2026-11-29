@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { z } from 'zod';
 
 const adminIdsSchema = z
@@ -34,7 +35,7 @@ const envSchema = z.object({
   MAX_PENDING_ORDERS_PER_USER: z.coerce.number().int().min(1).max(20).default(3),
 });
 
-const parsed = envSchema.safeParse(Bun.env);
+const parsed = envSchema.safeParse(process.env);
 
 if (!parsed.success) {
   console.error('Invalid environment configuration:', z.treeifyError(parsed.error));

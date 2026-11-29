@@ -4,30 +4,47 @@ The bot accepts Telegram Stars and deploys a recipient's mainnet WalletTg contra
 
 ## Run locally
 
+Use Node.js 20.19+ (20.x), 22.12+ (22.x), or 24.x with npm.
+
 ```bash
-bun install
+npm ci
 cp .env.example .env
 # Set BOT_TOKEN and ADMIN_IDS
-bun run dev
+npm run dev
 ```
 
 Useful commands:
 
 ```bash
-bun run typecheck
-bun test
-bun run check
-bun run build
-bun run start
+npm run typecheck
+npm test
+npm run check
+npm run build
+npm run start
 ```
 
 Send `/start` to choose English, Русский, or 简体中文 (Simplified Chinese). The bot saves each user's choice in SQLite for commands, checkout, and order notifications. Send `/start` again to change it.
 
+## Настройки Node.js-хостинга
+
+Для перечисленных в панели образов используйте **Node 20 Debian Slim** (20.19+). В проекте и Telegram-клиенте используется один нативный драйвер `better-sqlite3`, закреплённый на версии с готовой сборкой для Linux x64 и Node 20.
+
+| Поле панели | Значение |
+| --- | --- |
+| Установка | `npm ci` |
+| Команда запуска | `npm start` |
+| Сборка | Для `npm start` отдельная сборка не требуется. Для запуска JavaScript выполните `npm ci --include=dev`, затем `npm run build` и запускайте `node dist/index.js`. |
+| Проверка доступности | `GET /healthz` на порту из `PORT` (по умолчанию 8080) |
+| Хранилище | Постоянный том для SQLite и журнала. Укажите в `DB_PATH` путь к файлу на этом томе, например `/app/data/activator.db`. |
+| Число экземпляров | 1 постоянно работающий процесс с исходящими соединениями к Telegram и TON Center |
+
+Передайте значения из существующего `.env` через секреты панели. Сохраните существующие `MTPROTO_SESSION` и настройки кошелька. При переносе остановите старого бота и скопируйте каталог базы вместе с имеющимися файлами `-wal` и `-shm` на постоянный том. Направьте `DB_PATH` на перенесённый файл. На хостинг загружайте исходники и `package-lock.json`; зависимости устанавливайте на самом хостинге.
+
 ## Подключение активации
 
 1. В существующем `.env` укажите `BOT_TOKEN` от BotFather, `TG_API_ID` и `TG_API_HASH` своего Telegram-приложения. Получить параметры приложения можно в [Telegram](https://my.telegram.org/apps).
-2. Выполните локально `bun run telegram-session`. Войдите под обычным Telegram-аккаунтом с доступом к Gram Wallet. Команда сохранит строку сессии mtcute в `MTPROTO_SESSION`.
-   Если код входа не приходит, остановите команду сочетанием Ctrl+C и выполните `bun run telegram-session --qr`. Отсканируйте код через раздел «Устройства» в Telegram на телефоне.
+2. Выполните локально `npm run telegram-session`. Войдите под обычным Telegram-аккаунтом с доступом к Gram Wallet. Команда сохранит строку сессии mtcute в `MTPROTO_SESSION`.
+   Если код входа не приходит, остановите команду сочетанием Ctrl+C и выполните `npm run telegram-session -- --qr`. Отсканируйте код через раздел «Устройства» в Telegram на телефоне.
 3. В `TON_SENDER_ADDRESS` укажите адрес отдельного развёрнутого кошелька TON V4R2 в mainnet. В `TON_SENDER_MNEMONIC` укажите стандартную TON-фразу этого кошелька в двойных кавычках. Адрес должен совпадать с адресом, вычисленным из фразы. Поддерживайте баланс для переводов и комиссии.
 4. Установите `ACTIVATION_PROVIDER=ton`. По умолчанию `ACTIVATION_AMOUNT_GRAM=0.1` задаёт сумму перевода, а `PRICE_STARS=40` — цену заказа. Провайдер проверяет запас на комиссию в 0.05 GRAM. Для повышения лимитов запросов можно заполнить `TONCENTER_API_KEY` ключом mainnet.
 5. Перезапустите бота. В Docker выполните `docker compose up -d --build`. Адрес `http://localhost:8080/readyz` вернёт HTTP 200 после проверки Telegram и баланса кошелька.
