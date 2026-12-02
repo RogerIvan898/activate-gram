@@ -193,7 +193,7 @@ export class TonActivationProvider implements ActivationProvider {
         const confirmed = transactions.find(tx => confirmsActivation(tx, source, destination, BigInt(attempt.amount), body));
         if (confirmed) {
           const transactionRef = confirmed.hash().toString('hex');
-          logger.info({ orderId, transactionRef, polls, readErrors, elapsedMs: Date.now() - started }, 'Перевод подтверждён у получателя');
+          logger.info({ orderId, transactionRef, amountNano: attempt.amount, polls, readErrors, elapsedMs: Date.now() - started }, 'Перевод подтверждён у получателя');
           return { transactionRef };
         }
       } catch (error) {

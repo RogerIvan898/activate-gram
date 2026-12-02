@@ -46,10 +46,11 @@ async function main(): Promise<void> {
       try {
         await bot.api.refundStarPayment(order.buyerTgId, order.paymentRef);
         database.markOrderRefunded(order.id);
+        logger.info({ orderId: order.id, stars: order.expectedStars }, 'Звёзды возвращены покупателю');
         refundSucceeded = true;
       } catch (refundError) {
         database.markRefundRequired(order.id, String(refundError));
-        logger.error({ orderId: order.id, refundError }, 'Stars refund failed; manual action required');
+        logger.error({ orderId: order.id, refundError }, 'Возврат звёзд требует ручной проверки');
       }
 
       try {
@@ -60,7 +61,7 @@ async function main(): Promise<void> {
             : t.refundFailed(order.id, env.SUPPORT_USERNAME),
         );
       } catch (notificationError) {
-        logger.warn({ orderId: order.id, notificationError }, 'Could not notify buyer about failed activation/refund');
+        logger.warn({ orderId: order.id, notificationError }, 'Не удалось сообщить покупателю о результате возврата');
       }
     },
   });

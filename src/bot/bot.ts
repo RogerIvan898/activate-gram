@@ -233,7 +233,7 @@ export function createBot(
     });
 
     if (result === 'paid') {
-      logger.info({ orderId: payment.invoice_payload, source: 'stars' }, 'Оплата подтверждена, перевод поставлен в очередь');
+      logger.info({ orderId: payment.invoice_payload, source: 'stars', stars: payment.total_amount }, 'Оплата подтверждена, перевод поставлен в очередь');
       await ctx.reply(ctx.t.paid(payment.invoice_payload, payment.total_amount), { reply_markup: orderActions(ctx) });
       onOrderPaid(payment.invoice_payload);
       return;
@@ -254,7 +254,7 @@ export function createBot(
     });
     logger.error(
       { orderId: payment.invoice_payload, buyerId: ctx.from.id, result },
-      'Successful payment did not match a payable order; refund flow required',
+      'Платёж не соответствует заказу, требуется возврат',
     );
 
     if (!exceptionCreated) return;

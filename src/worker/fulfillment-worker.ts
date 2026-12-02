@@ -63,12 +63,12 @@ export class FulfillmentWorker {
     try {
       await this.hooks.onReviewRequired(order);
     } catch (notificationError) {
-      logger.warn({ orderId: order.id, notificationError }, 'Could not notify buyer about pending transfer verification');
+      logger.warn({ orderId: order.id, notificationError }, 'Не удалось сообщить покупателю о сверке перевода');
     }
   }
 
   private async processOrder(order: Order): Promise<void> {
-    logger.info({ orderId: order.id, targetTgId: order.targetTgId }, 'Processing activation order');
+    logger.info({ orderId: order.id, targetTgId: order.targetTgId }, 'Начата обработка заказа');
 
     let transactionRef: string;
     try {
@@ -95,13 +95,13 @@ export class FulfillmentWorker {
         if (retryCount <= MAX_RETRIES) {
           const backoffMs = Math.min(MAX_BACKOFF_MS, BASE_BACKOFF_MS * 2 ** (retryCount - 1));
           this.database.scheduleOrderRetry(order.id, retryCount, Date.now() + backoffMs, reason);
-          logger.warn({ orderId: order.id, retryCount, backoffMs, error }, 'Retrying activation');
+          logger.warn({ orderId: order.id, retryCount, backoffMs, error }, 'Запланирована повторная попытка перевода');
           return;
         }
       }
 
       this.database.markOrderFailed(order.id, reason);
-      logger.error({ orderId: order.id, error }, 'Activation failed permanently');
+      logger.error({ orderId: order.id, error }, 'Перевод не выполнен, попытки завершены');
       await this.hooks.onFailed(order, reason);
       return;
     }
@@ -123,7 +123,7 @@ export class FulfillmentWorker {
         order,
         `Transfer may have succeeded but local completion could not be saved: ${String(error)}`,
       );
-      logger.fatal({ orderId: order.id, error }, 'Could not persist successful activation');
+      logger.fatal({ orderId: order.id, error }, 'Не удалось сохранить результат перевода, требуется сверка');
       return;
     }
 
@@ -132,7 +132,7 @@ export class FulfillmentWorker {
       await this.hooks.onCompleted(order, transactionRef);
     } catch (notificationError) {
       // Notification failure must never revert a fulfilled order or trigger a refund.
-      logger.warn({ orderId: order.id, notificationError }, 'Activation completed but notification failed');
+      logger.warn({ orderId: order.id, notificationError }, 'Заказ выполнен, уведомление покупателю не доставлено');
     }
   }
 }

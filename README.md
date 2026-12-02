@@ -58,6 +58,12 @@ Send `/start` to choose English, Русский, or 简体中文 (Simplified Chi
 
 ## Журнал переводов
 
+Для просмотра заказов откройте `transactions.log` рядом с базой SQLite. Каждая строка показывает московское время, номер заказа и событие. При подтверждении перевода указаны сумма в GRAM и хеш. Для поиска всех этапов одного заказа используйте его номер.
+
+```powershell
+Get-Content -LiteralPath .\data\transactions.log -Encoding UTF8 -Tail 30 -Wait
+```
+
 Бот пишет JSON-строки в консоль и в `activation.log` рядом с базой SQLite. При стандартном пути базы откройте в отдельном окне PowerShell:
 
 ```powershell
