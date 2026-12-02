@@ -187,7 +187,7 @@ export class AppDatabase {
     const row = this.sql
       .prepare<[number], { language: Language }>('SELECT language FROM user_languages WHERE user_id = ?')
       .get(userId);
-    return row?.language ?? 'ru';
+    return row?.language ?? 'en';
   }
 
   public setLanguage(userId: number, language: Language): void {

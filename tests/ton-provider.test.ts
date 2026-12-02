@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { Address, comment, toNano } from '@ton/core';
 import { keyPairFromSeed } from '@ton/crypto';
 import { Blockchain } from '@ton/sandbox';
@@ -14,6 +14,7 @@ test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction a
   const wallet = version === 'WalletTg' ? new WalletTg(keys.publicKey, keys.publicKey)
     : WalletContractV4.create({ workchain: 0, publicKey: keys.publicKey });
   const sender = blockchain.openContract(wallet);
+  const getSeqno = vi.fn(() => sender.getSeqno());
   await treasury.send({ to: wallet.address, value: toNano('1'), bounce: false,
     ...(version === 'V4R2' ? { init: wallet.init } : {}) });
   const key = Buffer.alloc(32, 7);
@@ -31,9 +32,10 @@ test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction a
           state: !state || state.type === 'uninit' ? 'uninitialized' : state.type,
           code: state?.type === 'active' ? state.state.code?.toBoc() ?? null : null,
           balance: account.balance,
+          lastTransaction: account.lastTransactionHash ? { hash: account.lastTransactionHash.toString(16) } : null,
         };
       },
-      getSeqno: () => sender.getSeqno(),
+      getSeqno,
       send: async transfer => {
         sends++;
         await blockchain.sendMessage(transfer);
@@ -43,6 +45,8 @@ test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction a
     }, wallet, keys.secretKey, amount, async id => id === 42 ? { address, key } : undefined);
     await provider.refresh(async () => {});
     expect(provider.ready).toBe(true);
+    await provider.refresh(async () => {});
+    expect(getSeqno).toHaveBeenCalledTimes(version === 'V4R2' ? 1 : 0);
     expect(await provider.inspectTarget(42)).toMatchObject({ canActivate: true, alreadyActive: false });
     expect(await provider.inspectTarget(43)).toMatchObject({ canActivate: false });
     const order = { id: 'abc123', targetTgId: 42, buyerTgId: 1, expectedStars: 50, expiresAt: Date.now() + 60000, maxPendingOrders: 3 };
@@ -58,10 +62,15 @@ test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction a
     expect(confirmsActivation(tx, wallet.address, address, amount + 1n, comment('Activation ' + order.id))).toBe(false);
     expect(await provider.activate(request)).toEqual(result);
     expect(sends).toBe(1);
+    getSeqno.mockClear();
+    await provider.refresh(async () => {});
+    await provider.refresh(async () => {});
+    expect(getSeqno).toHaveBeenCalledTimes(1);
     expect(await provider.inspectTarget(42)).toMatchObject({ canActivate: false, alreadyActive: true });
     db.createPendingOrder({ ...order, id: 'topup', targetAddress: address.toRawString() });
     const topUp = { targetUserId: 42, orderId: 'topup', idempotencyKey: 'topup' };
     const receipt = await provider.activate(topUp);
+    expect(getSeqno).toHaveBeenCalledTimes(2);
     expect(receipt.transactionRef).not.toBe(result.transactionRef);
     expect(await provider.activate(topUp)).toEqual(receipt);
     expect(sends).toBe(2);

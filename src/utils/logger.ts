@@ -4,6 +4,8 @@ import { dirname, join } from 'node:path';
 import { env } from '../config/env.js';
 
 const outputs = pino.multistream([{ level: 'trace', stream: process.stdout }]);
+const requestOutput = pino.multistream([]);
+export const requestLogger = pino({ base: null, timestamp: pino.stdTimeFunctions.isoTime }, requestOutput);
 const secrets = [env.BOT_TOKEN, env.MTPROTO_SESSION, env.TG_API_HASH, env.TONCENTER_API_KEY, env.TON_SENDER_MNEMONIC]
   .filter((value): value is string => Boolean(value));
 
@@ -48,16 +50,21 @@ export const logger = pino({
   },
 }, outputs);
 
-export function enableFileLogging(file = join(dirname(env.DB_PATH), 'activation.log')) {
+function addLogFile(output: typeof outputs, file: string) {
   try {
     mkdirSync(dirname(file), { recursive: true });
     const stream = createWriteStream(file, { fd: openSync(file, 'a', 0o600) });
     stream.on('error', error => logger.warn({ error, file }, 'Не удалось записать журнал в файл'));
-    outputs.add({ level: 'trace', stream: { write(line: string) {
+    output.add({ level: 'trace', stream: { write(line: string) {
       if (!stream.destroyed) stream.write(line);
     } } });
     logger.info({ file }, 'Файловый журнал включён');
   } catch (error) {
     logger.warn({ error, file }, 'Не удалось открыть файл журнала');
   }
+}
+
+export function enableFileLogging(file = join(dirname(env.DB_PATH), 'activation.log')) {
+  addLogFile(outputs, file);
+  addLogFile(requestOutput, join(dirname(file), 'requests.log'));
 }

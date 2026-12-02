@@ -4,36 +4,36 @@ import { env } from '../src/config/env.js';
 const api = new Api(env.BOT_TOKEN);
 const amount = env.ACTIVATION_AMOUNT_GRAM;
 const price = env.PRICE_STARS;
-const english = `This bot is independent of Telegram.
+const english = `👛 Activate a Gram Wallet with a transfer of ${amount} GRAM.
 
-👛 Activate a Gram Wallet with a transfer of ${amount} GRAM.
-
-1. Tap Start and choose your language.
+1. Tap Start.
 2. Choose “For me” or enter the recipient’s numeric Telegram ID.
 3. Check the recipient and pay ${price} ⭐.
 
-The bot will send the GRAM and share the transaction hash once confirmed. Track your transfer in “My orders”.`;
+The bot will send the GRAM and share the transaction hash once confirmed. Track your transfer in “My orders”.
+
+This bot is independent of Telegram.`;
 const descriptions = {
   '': english,
   en: english,
-  ru: `Это неофициальный бот. Он не связан с Telegram.
+  ru: `👛 Активируйте Gram Wallet переводом ${amount.replace('.', ',')} GRAM.
 
-👛 Активируйте Gram Wallet переводом ${amount.replace('.', ',')} GRAM.
-
-1. Нажмите «Начать» и выберите язык.
+1. Нажмите «Начать».
 2. Выберите «Себе» или укажите числовой Telegram ID другого получателя.
 3. Проверьте получателя и оплатите счёт на ${price} ⭐.
 
-Бот отправит GRAM и пришлёт хеш транзакции после подтверждения. Статус можно посмотреть в разделе «Мои заказы».`,
-  zh: `本机器人为非官方服务，与 Telegram 无关。
+Бот отправит GRAM и пришлёт хеш транзакции после подтверждения. Статус можно посмотреть в разделе «Мои заказы».
 
-👛 转入 ${amount} GRAM 即可激活 Gram 钱包。
+Это неофициальный бот. Он не связан с Telegram.`,
+  zh: `👛 转入 ${amount} GRAM 即可激活 Gram 钱包。
 
-1. 点击「开始」并选择语言。
+1. 点击「开始」。
 2. 选择「给自己」，或输入其他收款人的 Telegram 数字 ID。
 3. 核对收款人并支付 ${price} ⭐。
 
-机器人会转入 GRAM，并在链上确认后发送交易哈希。你可以在「我的订单」中查看进度。`,
+机器人会转入 GRAM，并在链上确认后发送交易哈希。你可以在「我的订单」中查看进度。
+
+本机器人为非官方服务，与 Telegram 无关。`,
 };
 
 const shortEnglish = `Activate a wallet with ${amount} GRAM for ${price} Telegram Stars.`;

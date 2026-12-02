@@ -1,8 +1,11 @@
 import type { CheckoutApproval, OrderStatus } from '../db/database.js';
 
-export const languages = ['en', 'ru', 'zh'] as const;
-export type Language = typeof languages[number];
-export const languageNames = { en: '🇬🇧 English', ru: '🇷🇺 Русский', zh: '🇨🇳 简体中文' };
+export type Language = 'en' | 'ru' | 'zh';
+
+export function telegramLanguage(code?: string): Language {
+  const primary = code?.toLowerCase().split('-')[0];
+  return primary === 'ru' || primary === 'zh' ? primary : 'en';
+}
 
 const ru = {
   title: '👛 Gram Wallet',

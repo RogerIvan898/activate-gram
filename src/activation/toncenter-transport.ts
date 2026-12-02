@@ -14,7 +14,7 @@ function retryDelay(header: unknown, fallback: number): number {
 // Queue individual HTTP calls, including RPCs issued internally by opened contracts.
 export function tonCenterTransport(
   dispatch: AxiosAdapter = axios.getAdapter(axios.defaults.adapter!),
-  intervalMs = 1100,
+  intervalMs = 2200,
 ): AxiosAdapter {
   let tail = Promise.resolve();
   let nextRequest = 0;

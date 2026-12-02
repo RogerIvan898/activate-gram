@@ -3,11 +3,11 @@ import { env } from '../config/env.js';
 import type { ActivationProvider } from '../activation/provider.js';
 import { AppDatabase } from '../db/database.js';
 import { logger } from '../utils/logger.js';
-import { languages, languageNames, messages, type Messages } from './messages.js';
+import { logUserRequest } from './request-log.js';
+import { messages, telegramLanguage, type Messages } from './messages.js';
 
 interface SessionData {
   awaitingTargetId: boolean;
-  languagePickerId?: number;
 }
 
 type BotContext = Context & SessionFlavor<SessionData> & { t: Messages };
@@ -49,6 +49,7 @@ export function createBot(
 ): Bot<BotContext> {
   const bot = new Bot<BotContext>(env.BOT_TOKEN);
 
+  bot.use(logUserRequest);
   bot.use(session({
     initial: (): SessionData => ({ awaitingTargetId: false }),
     getSessionKey: (ctx) => ctx.chat && ctx.from ? `${ctx.chat.id}:${ctx.from.id}` : undefined,
@@ -64,30 +65,22 @@ export function createBot(
     );
   });
 
+  bot.use(async (ctx, next) => {
+    const language = telegramLanguage(ctx.from?.language_code);
+    ctx.t = messages[language];
+    if (ctx.from && database.getLanguage(ctx.from.id) !== language) {
+      database.setLanguage(ctx.from.id, language);
+    }
+    await next();
+  });
+
   async function welcome(ctx: BotContext) {
     if (!ctx.from) return;
-    ctx.session.awaitingTargetId = false;
     if (ctx.chat?.type === 'private' && /^\/start(?:@\w+)?\s+orders$/i.test(ctx.message?.text?.trim() ?? '')) {
-      ctx.t = messages[database.getLanguage(ctx.from.id)];
       await showOrders(ctx);
       return;
     }
-    const keyboard = new InlineKeyboard();
-    for (const language of languages) keyboard.text(languageNames[language], `lang:${language}`);
-    const text = '👛 Gram Wallet\n\nChoose your language\nВыберите язык\n请选择语言';
-    const options = { reply_markup: keyboard };
-    if (ctx.chat?.type === 'private' && ctx.session.languagePickerId !== undefined) {
-      try {
-        await ctx.api.editMessageText(ctx.chat.id, ctx.session.languagePickerId, text, options);
-        return;
-      } catch (error) {
-        if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
-        if (error.description.includes('message is not modified')) return;
-        if (!/message (can't be edited|to edit not found)/i.test(error.description)) throw error;
-      }
-    }
-    const picker = await ctx.reply(text, options);
-    if (ctx.chat?.type === 'private') ctx.session.languagePickerId = picker.message_id;
+    await showMenu(ctx);
   }
   bot.command('start', welcome);
   bot.chatType('private').hears(/^\/start(?:\s+[A-Za-z0-9_-]+)?$/u, welcome);
@@ -96,11 +89,6 @@ export function createBot(
     if (new_chat_member.status === 'kicked') {
       ctx.session.awaitingTargetId = false;
     }
-  });
-
-  bot.use(async (ctx, next) => {
-    ctx.t = messages[ctx.from ? database.getLanguage(ctx.from.id) : 'ru'];
-    await next();
   });
 
   async function showMenu(ctx: BotContext) {
@@ -122,18 +110,6 @@ export function createBot(
     await ctx.answerCallbackQuery();
     await showMenu(ctx);
   });
-
-  for (const language of languages) {
-    bot.callbackQuery(`lang:${language}`, async (ctx) => {
-      database.setLanguage(ctx.from.id, language);
-      await ctx.answerCallbackQuery();
-      ctx.t = messages[language];
-      await showMenu(ctx);
-      if (ctx.session.languagePickerId === ctx.callbackQuery.message?.message_id) {
-        delete ctx.session.languagePickerId;
-      }
-    });
-  }
 
   bot.command('paysupport', async (ctx) => {
     await ctx.reply(ctx.t.support(env.SUPPORT_USERNAME), { reply_markup: orderActions(ctx, true) });

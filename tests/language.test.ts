@@ -8,13 +8,14 @@ import { UnconfiguredActivationProvider, type ActivationProvider } from '../src/
 import { createBot } from '../src/bot/bot.js';
 import { AppDatabase } from '../src/db/database.js';
 import { env } from '../src/config/env.js';
+import { requestLogger } from '../src/utils/logger.js';
 
 let db: AppDatabase;
 const actualAdmins = env.ADMIN_IDS;
-beforeEach(() => { db = new AppDatabase(':memory:'); env.ADMIN_IDS = []; });
+beforeEach(() => { db = new AppDatabase(':memory:'); env.ADMIN_IDS = []; delete from.language_code; });
 afterEach(() => { db.close(); env.ADMIN_IDS = actualAdmins; });
 
-const from = { id: 101, first_name: 'User', is_bot: false };
+const from: { id: number; first_name: string; is_bot: boolean; language_code?: string } = { id: 101, first_name: 'User', is_bot: false };
 const message = { message_id: 1, date: 1, from, chat: { id: from.id, first_name: 'User', type: 'private' as const } };
 
 function botFixture(provider: ActivationProvider, onPaid: (id: string) => void = () => {}) {
@@ -27,12 +28,8 @@ function botFixture(provider: ActivationProvider, onPaid: (id: string) => void =
   };
   const calls: { method: string; payload: unknown }[] = [];
   const failures = new Set<string>();
-  const editFailure = { description: '' };
   bot.api.config.use((async (_prev, method, payload) => {
     calls.push({ method, payload });
-    if (method === 'editMessageText' && editFailure.description) {
-      return { ok: false, error_code: 400, description: editFailure.description };
-    }
     if (failures.has(method)) return { ok: false, error_code: 400, description: 'Bad Request' };
     return { ok: true, result: method === 'sendMessage' || method === 'sendInvoice' ? message : true };
   }) as Transformer);
@@ -45,27 +42,45 @@ function botFixture(provider: ActivationProvider, onPaid: (id: string) => void =
   return {
     calls,
     failures,
-    editFailure,
     send,
     command: (text: string) => send({ message: { ...message, text, entities: [{ type: 'bot_command', offset: 0, length: text.length }] } }),
     click: (data: string) => send({ callback_query: { id: 'query', from, message, chat_instance: 'chat', data } }),
   };
 }
 
-test('start offers three languages and unavailable checkout stays closed in the chosen language', async () => {
+test('activity identifies returning visitors without storing their message or callback contents', async () => {
+  const sink: { info(record: { visitor: string }): void } = requestLogger;
+  const log = vi.spyOn(sink, 'info');
+  try {
+    const bot = botFixture(new UnconfiguredActivationProvider());
+    await bot.command('/start');
+    await bot.click('menu:home');
+    await bot.send({ message: { ...message, text: 'private text' } });
+    await bot.click('private callback');
+    await bot.send({ message: { ...message, from: { ...from, id: 202 }, text: 'private text' } });
+    const visitor = expect.stringMatching(/^[a-f0-9]{24}$/);
+    const actions = ['/start', 'menu:home', 'message', 'other_button', 'message'];
+    expect(log.mock.calls).toEqual(actions.map((action, i) => [{ updateId: i + 1, action, visitor }]));
+    const visits = log.mock.calls.map(([record]) => record.visitor);
+    expect(new Set(visits.slice(0, 4)).size).toBe(1);
+    expect(visits[4]).not.toBe(visits[0]);
+  } finally {
+    log.mockRestore();
+  }
+});
+
+test('start follows the Telegram language, including changes and English fallback', async () => {
   const bot = botFixture(new UnconfiguredActivationProvider());
-  expect((await bot.command('/start'))?.payload).toMatchObject({
-    reply_markup: { inline_keyboard: [[
-      { text: '🇬🇧 English', callback_data: 'lang:en' }, { text: '🇷🇺 Русский', callback_data: 'lang:ru' },
-      { text: '🇨🇳 简体中文', callback_data: 'lang:zh' },
-    ]] },
-  });
-  for (const [language, unavailable, noOrders] of [
-    ['en', 'Transfers are temporarily paused', 'No orders yet.'],
-    ['ru', 'Переводы временно приостановлены', 'Заказов пока нет.'],
-    ['zh', '转账服务暂时暂停', '还没有订单。'],
+  db.setLanguage(from.id, 'zh');
+  for (const [code, language, unavailable, noOrders] of [
+    [undefined, 'en', 'Transfers are temporarily paused', 'No orders yet.'],
+    ['RU-ru', 'ru', 'Переводы временно приостановлены', 'Заказов пока нет.'],
+    ['zh-Hans-CN', 'zh', '转账服务暂时暂停', '还没有订单。'],
+    ['fr', 'en', 'Transfers are temporarily paused', 'No orders yet.'],
   ] as const) {
-    const menu = await bot.click(`lang:${language}`);
+    if (code) from.language_code = code;
+    const menu = await bot.command('/start');
+    expect(db.getLanguage(from.id)).toBe(language);
     expect(menu?.payload).toMatchObject({ text: expect.stringContaining(unavailable) });
     expect(menu?.payload).toMatchObject({ reply_markup: { inline_keyboard: [[{ callback_data: 'menu:orders' }]] } });
     expect((await bot.command('/status'))?.payload).toMatchObject({ text: expect.stringContaining(noOrders) });
@@ -79,54 +94,40 @@ test('start offers three languages and unavailable checkout stays closed in the 
     });
   }
   expect(db.getRecentOrdersByBuyer(from.id)).toHaveLength(0);
-  expect(db.getLanguage(202)).toBe('ru');
+  expect(db.getLanguage(202)).toBe('en');
 });
 
-test('private restart sends a fresh language picker after blocking, unblocking or clearing history', async () => {
+test('private restart opens the menu after unblocking and discards a pending recipient', async () => {
   const bot = botFixture({
     ready: true, readinessReason: '',
     inspectTarget: async () => { throw new Error('Unexpected wallet lookup'); },
     activate: async () => { throw new Error('Unexpected transfer'); },
   });
-  await bot.click('lang:en');
+  from.language_code = 'en';
   await bot.click('activation:friend');
   const user = { id: 42, first_name: 'Bot', is_bot: true };
   const member = { status: 'member', user } as const;
   const blocked = { status: 'kicked', user, until_date: 0 } as const;
   const change = { chat: message.chat, from, date: 100 };
   expect(await bot.send({ my_chat_member: { ...change, old_chat_member: member, new_chat_member: blocked } })).toBeUndefined();
-  const picker = {
-    method: 'sendMessage',
-    payload: { chat_id: from.id, reply_markup: { inline_keyboard: [[
-      { callback_data: 'lang:en' }, { callback_data: 'lang:ru' }, { callback_data: 'lang:zh' },
-    ]] } },
-  };
+  const menu = { method: 'sendMessage', payload: { text: expect.stringContaining('Choose a recipient') } };
   expect(await bot.send({ my_chat_member: { ...change, old_chat_member: blocked, new_chat_member: member } })).toBeUndefined();
   expect(await bot.send({ message: { ...message, text: '123' } })).toBeUndefined();
   expect(db.getLanguage(from.id)).toBe('en');
 
-  const language = vi.spyOn(db, 'getLanguage').mockImplementation(() => { throw new Error('Database unavailable'); });
-  try {
-    expect(await bot.command('/start')).toMatchObject(picker);
-    bot.editFailure.description = 'Bad Request: message is not modified';
-    expect(await bot.command('/start')).toMatchObject({ method: 'editMessageText', payload: { message_id: message.message_id } });
-    expect(bot.calls.some(call => call.method === 'sendMessage')).toBe(false);
-    bot.editFailure.description = 'Bad Request: message to edit not found';
-    expect(await bot.send({ message: { ...message, text: '/start wallet' } })).toMatchObject(picker);
-    expect(language).not.toHaveBeenCalled();
-  } finally {
-    language.mockRestore();
-  }
+  expect(await bot.command('/start')).toMatchObject(menu);
+  expect(await bot.send({ message: { ...message, text: '/start wallet' } })).toMatchObject(menu);
   expect(await bot.send({ message: { ...message, text: '/start@other_bot' } })).toBeUndefined();
 });
 
-test('ready provider uses the selected language for recipient selection, invoice and order status', async () => {
+test('ready provider uses the Telegram language for recipient selection, invoice and order status', async () => {
   const bot = botFixture({
     ready: true, readinessReason: '',
     inspectTarget: async (userId) => ({ userId, username: null, alreadyActive: false, canActivate: true }),
     activate: async () => { throw new Error('Unexpected activation'); },
   });
-  expect((await bot.click('lang:zh'))?.payload).toMatchObject({
+  from.language_code = 'zh';
+  expect((await bot.command('/start'))?.payload).toMatchObject({
     reply_markup: { inline_keyboard: [
       [{ text: `给自己 · ${env.PRICE_STARS} ⭐`, callback_data: 'activation:self' }],
       [{ text: `给他人 · ${env.PRICE_STARS} ⭐`, callback_data: 'activation:friend' }],

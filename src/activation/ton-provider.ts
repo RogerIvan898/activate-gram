@@ -13,6 +13,7 @@ import { logger } from '../utils/logger.js';
 
 // Mainnet WalletTg trampoline and initial storage layout from the TON WalletTg integration guide.
 const feeReserve = toNano('0.05');
+const healthIntervalMs = 5 * 60_000;
 
 export function recipientInit(key: Uint8Array, address: Address) {
   if (key.length !== 32) throw new Error('Invalid WalletTg public key');
@@ -33,7 +34,9 @@ export function confirmsActivation(tx: Transaction, sender: Address, target: Add
 type Lookup = (id: number) => Promise<{ address: Address; key: Uint8Array } | undefined>;
 
 interface Chain {
-  getContractState(address: Address): Promise<{ state: string; code: Buffer | null; balance: bigint }>;
+  getContractState(address: Address): Promise<{
+    state: string; code: Buffer | null; balance: bigint; lastTransaction: { hash: string } | null;
+  }>;
   getTransactions(address: Address, options: { limit: number }): Promise<Transaction[]>;
   getSeqno(): Promise<number>;
   send(message: Cell): Promise<void>;
@@ -41,6 +44,7 @@ interface Chain {
 
 export class TonActivationProvider implements ActivationProvider {
   private healthyUntil = 0;
+  private lastSenderCheck?: { hash: string; seqno: number };
   public readinessReason = 'Checking Telegram session and sender wallet';
   public get ready(): boolean { return Date.now() < this.healthyUntil; }
 
@@ -54,7 +58,7 @@ export class TonActivationProvider implements ActivationProvider {
     private readonly amount: bigint, private readonly lookup: Lookup,
   ) {}
 
-  private async checkSender(amount = this.amount) {
+  private async checkSender(background: boolean) {
     const state = await this.rpc.getContractState(this.wallet.address);
     // The TON SDK attaches this wallet's verified StateInit to its first external message.
     const firstSend = this.wallet instanceof WalletTg && state.state === 'uninitialized';
@@ -64,8 +68,18 @@ export class TonActivationProvider implements ActivationProvider {
     if (!firstSend && (state.state !== 'active' || !state.code || !Cell.fromBoc(state.code)[0]?.equals(this.wallet.init.code))) {
       throw new Error('Sender wallet must be active with matching contract code');
     }
-    if (state.balance < amount + feeReserve) throw new Error('Insufficient sender balance including fees');
-    const seqno = firstSend ? 0 : await this.rpc.getSeqno();
+    if (state.balance < this.amount + feeReserve) throw new Error('Insufficient sender balance including fees');
+    const hash = state.lastTransaction?.hash;
+    const cached = this.lastSenderCheck;
+    let seqno = 0;
+    if (!firstSend) {
+      if (background && cached && cached.hash === hash) {
+        seqno = cached.seqno;
+      } else {
+        seqno = await this.rpc.getSeqno();
+        if (hash) this.lastSenderCheck = { hash, seqno };
+      }
+    }
     if (this.db.reservedSeqno(this.wallet.address.toRawString(), seqno)) throw new Error('Sender has an unresolved submission');
     return { seqno, deploySender: firstSend };
   }
@@ -76,8 +90,8 @@ export class TonActivationProvider implements ActivationProvider {
     try {
       await probeTelegram();
       stage = 'sender_check';
-      await this.checkSender();
-      this.healthyUntil = Date.now() + 90_000;
+      await this.checkSender(true);
+      this.healthyUntil = Date.now() + healthIntervalMs + 60_000;
       this.readinessReason = 'Ready';
       if (previousReason !== this.readinessReason) logger.info('Провайдер готов, очередь переводов доступна');
     } catch (error) {
@@ -127,7 +141,7 @@ export class TonActivationProvider implements ActivationProvider {
         }
         stage = 'sender_check';
         logger.info({ orderId, stage, amountNano: amount.toString() }, 'Проверка баланса и seqno отправителя');
-        const { seqno, deploySender } = await this.checkSender(amount);
+        const { seqno, deploySender } = await this.checkSender(false);
         stage = 'prepare_transfer';
         const transfer = await this.wallet.createTransfer({
           seqno, secretKey: this.signingKey, sendMode: this.wallet instanceof WalletTg
@@ -253,7 +267,7 @@ export async function connectTonProvider(db: AppDatabase) {
   let timer: ReturnType<typeof setTimeout>;
   const refresh = async () => {
     await provider.refresh(probe);
-    if (!stopped) timer = setTimeout(() => void refresh(), 30_000);
+    if (!stopped) timer = setTimeout(() => void refresh(), provider.ready ? healthIntervalMs : 30_000);
   };
   void refresh();
   return { provider, close: async () => { stopped = true; clearTimeout(timer); await mt.destroy(); } };
