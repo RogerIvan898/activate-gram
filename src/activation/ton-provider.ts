@@ -157,7 +157,10 @@ export class TonActivationProvider implements ActivationProvider {
         if (this.db.reserveSubmission(orderId, source, seqno, address, amount)) {
           // From this durable boundary onward the order may already be on chain.
           attempt = { sender: source, address, amount: amount.toString() };
-          const fields = { orderId, seqno, amountNano: attempt.amount, stage: 'submit' };
+          const fields = {
+            orderId, seqno, amountNano: attempt.amount, stage: 'submit',
+            transferKind: target.init ? 'activation' : 'top_up', senderAddress: source, recipientAddress: address,
+          };
           logger.info(fields, 'Попытка отправки перевода через TON Center');
           try {
             await this.rpc.send(message);
@@ -203,12 +206,12 @@ export class TonActivationProvider implements ActivationProvider {
         }
       }
       if (Date.now() >= nextProgress) {
-        logger.info({ orderId, polls, readErrors, elapsedMs: Date.now() - started }, 'Подтверждения пока нет');
+        logger.info({ orderId, stage: 'confirm', polls, readErrors, elapsedMs: Date.now() - started }, 'Подтверждения пока нет');
         nextProgress = Date.now() + 15_000;
       }
       await sleep(3000);
     } while (Date.now() < deadline);
-    logger.warn({ orderId, polls, readErrors, elapsedMs: Date.now() - started }, 'Истекло время проверки транзакции');
+    logger.warn({ orderId, stage: 'confirm', polls, readErrors, elapsedMs: Date.now() - started }, 'Истекло время проверки транзакции');
     throw new ActivationError('Recipient transaction has not been confirmed', 'permanent', 'unknown');
   }
 }

@@ -6,7 +6,12 @@ import { transactionLine } from './transaction-log.js';
 
 const outputs = pino.multistream([{ level: 'trace', stream: process.stdout }]);
 const requestOutput = pino.multistream([]);
-export const requestLogger = pino({ base: null, timestamp: pino.stdTimeFunctions.isoTime }, requestOutput);
+function utcPlusThreeTimestamp(): string {
+  const localTime = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
+  return ',"time":"' + localTime.replace(/Z$/, '+03:00') + '"';
+}
+
+export const requestLogger = pino({ base: null, timestamp: utcPlusThreeTimestamp }, requestOutput);
 const secrets = [env.BOT_TOKEN, env.MTPROTO_SESSION, env.TG_API_HASH, env.TONCENTER_API_KEY, env.TON_SENDER_MNEMONIC]
   .filter((value): value is string => Boolean(value));
 
@@ -35,7 +40,7 @@ function errorDetails(value: unknown) {
 export const logger = pino({
   level: env.LOG_LEVEL,
   base: { service: 'gram-wallet-activator' },
-  timestamp: pino.stdTimeFunctions.isoTime,
+  timestamp: utcPlusThreeTimestamp,
   serializers: { err: errorDetails, error: errorDetails, refundError: errorDetails, notificationError: errorDetails },
   redact: {
     paths: [

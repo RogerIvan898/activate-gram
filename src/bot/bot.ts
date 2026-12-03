@@ -330,6 +330,7 @@ async function createActivationInvoice(
       [{ label: title, amount: order.expectedStars }],
       { provider_token: '' },
     );
+    logger.info({ orderId, targetTgId, stars: order.expectedStars }, 'Счёт отправлен покупателю');
   } catch (error) {
     if (pendingInvoiceId) database.expireUndeliveredInvoice(pendingInvoiceId);
     const message = error instanceof Error ? error.message : String(error);
@@ -337,7 +338,7 @@ async function createActivationInvoice(
       await showScreen(ctx, ctx.t.pendingLimit, orderActions(ctx));
       return;
     }
-    logger.warn({ targetTgId, error }, 'Could not prepare activation invoice');
+    logger.warn({ orderId: pendingInvoiceId, targetTgId, error }, 'Не удалось подготовить или отправить счёт');
     await showScreen(ctx, ctx.t.invoiceFailed, orderActions(ctx, true));
   }
 }
