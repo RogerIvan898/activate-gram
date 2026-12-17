@@ -92,7 +92,13 @@ export function createBot(
   });
 
   async function showMenu(ctx: BotContext) {
-    if (!ctx.from) return;
+    if (!ctx.from || !ctx.chat) return;
+    if (ctx.chat.type !== 'private') {
+      await ctx.reply(ctx.t.privateMenu, {
+        reply_markup: new InlineKeyboard().url(ctx.t.openBot, `https://t.me/${ctx.me.username}?start=wallet`),
+      });
+      return;
+    }
     ctx.session.awaitingTargetId = false;
     const t = ctx.t;
     const lines = [t.title, provider.ready ? t.offer(env.ACTIVATION_AMOUNT_GRAM, env.PRICE_STARS) : t.unavailable];
@@ -102,7 +108,7 @@ export function createBot(
       keyboard.text(`${t.self} · ${price}`, 'activation:self');
       keyboard.row().text(`${t.friend} · ${price}`, 'activation:friend').row();
     }
-    if (ctx.chat?.type === 'private') keyboard.text(t.ordersButton, 'menu:orders');
+    keyboard.text(t.ordersButton, 'menu:orders');
     await showScreen(ctx, lines.join('\n\n'), keyboard);
   }
 
@@ -116,7 +122,7 @@ export function createBot(
   });
 
   async function showOrders(ctx: BotContext) {
-    if (!ctx.from) return;
+    if (!ctx.from || !ctx.chat) return;
     if (ctx.chat?.type !== 'private') {
       await ctx.reply(ctx.t.privateOrders, {
         reply_markup: new InlineKeyboard().url(ctx.t.ordersButton, `https://t.me/${ctx.me.username}?start=orders`),
@@ -144,7 +150,7 @@ export function createBot(
     await showOrders(ctx);
   });
 
-  bot.command('admin', async (ctx) => {
+  bot.chatType('private').command('admin', async (ctx) => {
     if (!ctx.from || !env.ADMIN_IDS.includes(ctx.from.id)) return;
     const stats = database.getStats();
     const t = ctx.t;
@@ -162,14 +168,14 @@ export function createBot(
     ].join('\n'));
   });
 
-  bot.callbackQuery('activation:self', async (ctx) => {
+  bot.chatType('private').callbackQuery('activation:self', async (ctx) => {
     await ctx.answerCallbackQuery();
     if (!ctx.from) return;
     ctx.session.awaitingTargetId = false;
     await createActivationInvoice(ctx, ctx.from.id, database, provider);
   });
 
-  bot.callbackQuery('activation:friend', async (ctx) => {
+  bot.chatType('private').callbackQuery('activation:friend', async (ctx) => {
     await ctx.answerCallbackQuery();
     if (!provider.ready) {
       await showScreen(ctx, ctx.t.unavailable, backButton(ctx));
@@ -179,7 +185,7 @@ export function createBot(
     await showScreen(ctx, ctx.t.askTarget, backButton(ctx));
   });
 
-  bot.on('message:text', async (ctx, next) => {
+  bot.chatType('private').on('message:text', async (ctx, next) => {
     if (!ctx.session.awaitingTargetId || ctx.message.text.startsWith('/')) {
       return next();
     }
@@ -207,6 +213,7 @@ export function createBot(
       return;
     }
     const result = database.approveCheckout({
+      queryId: query.id,
       orderId: query.invoice_payload,
       buyerTgId: query.from.id,
       currency: query.currency,
@@ -234,13 +241,17 @@ export function createBot(
 
     if (result === 'paid') {
       logger.info({ orderId: payment.invoice_payload, source: 'stars', stars: payment.total_amount }, 'Оплата подтверждена, перевод поставлен в очередь');
-      await ctx.reply(ctx.t.paid(payment.invoice_payload, payment.total_amount), { reply_markup: orderActions(ctx) });
       onOrderPaid(payment.invoice_payload);
+      try {
+        await ctx.api.sendMessage(ctx.from.id, ctx.t.paid(payment.invoice_payload, payment.total_amount), { reply_markup: orderActions(ctx) });
+      } catch (notificationError) {
+        logger.warn({ orderId: payment.invoice_payload, notificationError }, 'Не удалось доставить уведомление о принятой оплате');
+      }
       return;
     }
 
     if (result === 'duplicate') {
-      logger.warn({ chargeId: payment.telegram_payment_charge_id }, 'Duplicate Stars payment update');
+      logger.info({ orderId: payment.invoice_payload }, 'Повторное уведомление об оплате пропущено');
       return;
     }
 
@@ -252,26 +263,26 @@ export function createBot(
       totalAmount: payment.total_amount,
       reason: result,
     });
+    if (!exceptionCreated) return;
     logger.error(
       { orderId: payment.invoice_payload, buyerId: ctx.from.id, result },
       'Платёж не соответствует заказу, требуется возврат',
     );
 
-    if (!exceptionCreated) return;
-
     try {
       await ctx.api.refundStarPayment(ctx.from.id, payment.telegram_payment_charge_id);
       database.markPaymentExceptionRefunded(payment.telegram_payment_charge_id);
+      logger.info({ orderId: payment.invoice_payload, stars: payment.total_amount }, 'Несопоставленный платёж возвращён покупателю');
     } catch (refundError) {
       database.markPaymentExceptionRefundFailed(payment.telegram_payment_charge_id, String(refundError));
       logger.error(
-        { chargeId: payment.telegram_payment_charge_id, refundError },
-        'Could not refund unmatched Stars payment; manual action required',
+        { orderId: payment.invoice_payload, refundError },
+        'Возврат несопоставленного платежа требует ручной проверки',
       );
-      await ctx.reply(ctx.t.unmatchedRefundFailed(env.SUPPORT_USERNAME), { reply_markup: orderActions(ctx, true) });
+      await ctx.api.sendMessage(ctx.from.id, ctx.t.unmatchedRefundFailed(env.SUPPORT_USERNAME), { reply_markup: orderActions(ctx, true) });
       return;
     }
-    await ctx.reply(ctx.t.unmatchedRefunded, { reply_markup: orderActions(ctx) });
+    await ctx.api.sendMessage(ctx.from.id, ctx.t.unmatchedRefunded, { reply_markup: orderActions(ctx) });
   });
 
   bot.on('callback_query:data', async ctx => {
@@ -297,6 +308,14 @@ async function createActivationInvoice(
 
   let pendingInvoiceId: string | undefined;
   try {
+    const quote = {
+      buyerTgId: ctx.from.id,
+      targetTgId,
+      expectedStars: env.PRICE_STARS,
+      amountGram: env.ACTIVATION_AMOUNT_GRAM,
+      maxPendingOrders: env.MAX_PENDING_ORDERS_PER_USER,
+    };
+    database.checkInvoiceLimit(quote);
     const target = await provider.inspectTarget(targetTgId);
     if (!Number.isSafeInteger(target.userId) || target.userId <= 0 || target.userId !== targetTgId) {
       await showScreen(ctx, ctx.t.invalidTarget, backButton(ctx));
@@ -304,19 +323,21 @@ async function createActivationInvoice(
     }
 
     if (!target.canActivate && !target.alreadyActive) {
+      logger.info({ updateId: ctx.update.update_id }, 'Счёт не выставлен, кошелёк получателя недоступен');
       await showScreen(ctx, ctx.t.cannotActivate, orderActions(ctx, true));
       return;
     }
 
+    if (!provider.ready) {
+      await showScreen(ctx, ctx.t.unavailable, backButton(ctx));
+      return;
+    }
     const orderId = makeOrderId();
     const order = database.createPendingOrder({
+      ...quote,
       id: orderId,
-      buyerTgId: ctx.from.id,
-      targetTgId: target.userId,
       ...(target.address ? { targetAddress: target.address } : {}),
-      expectedStars: env.PRICE_STARS,
       expiresAt: Date.now() + env.ORDER_TTL_MINUTES * 60_000,
-      maxPendingOrders: env.MAX_PENDING_ORDERS_PER_USER,
     });
 
     pendingInvoiceId = order.id;
@@ -324,18 +345,19 @@ async function createActivationInvoice(
     const title = target.alreadyActive ? ctx.t.topUpTitle : ctx.t.invoiceTitle;
     await ctx.replyWithInvoice(
       title,
-      ctx.t.invoiceDescription(recipient, env.ACTIVATION_AMOUNT_GRAM, env.ORDER_TTL_MINUTES),
+      ctx.t.invoiceDescription(recipient, quote.amountGram, env.ORDER_TTL_MINUTES),
       order.id,
       'XTR',
       [{ label: title, amount: order.expectedStars }],
       { provider_token: '' },
     );
-    logger.info({ orderId, targetTgId, stars: order.expectedStars }, 'Счёт отправлен покупателю');
+    logger.info({ orderId, targetTgId, updateId: ctx.update.update_id, stars: order.expectedStars }, 'Счёт отправлен покупателю');
   } catch (error) {
     if (pendingInvoiceId) database.expireUndeliveredInvoice(pendingInvoiceId);
     const message = error instanceof Error ? error.message : String(error);
-    if (message === 'PENDING_ORDER_LIMIT') {
-      await showScreen(ctx, ctx.t.pendingLimit, orderActions(ctx));
+    if (message === 'RECENT_INVOICE' || message === 'PENDING_ORDER_LIMIT') {
+      logger.info({ updateId: ctx.update.update_id, reason: message }, 'Новый счёт не создан, есть открытые счета');
+      await showScreen(ctx, message === 'RECENT_INVOICE' ? ctx.t.recentInvoice : ctx.t.pendingLimit, orderActions(ctx));
       return;
     }
     logger.warn({ orderId: pendingInvoiceId, targetTgId, error }, 'Не удалось подготовить или отправить счёт');

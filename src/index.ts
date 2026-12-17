@@ -83,7 +83,7 @@ async function main(): Promise<void> {
 
   worker.start();
   logger.info({ port: env.PORT, providerReady: provider.ready }, 'HTTP health server started');
-  if (!provider.ready) {
+  if (provider instanceof UnconfiguredActivationProvider) {
     logger.error({ reason: provider.readinessReason }, 'Checkout is disabled; no payments will be accepted');
   }
 

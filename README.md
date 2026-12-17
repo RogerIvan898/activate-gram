@@ -23,7 +23,7 @@ npm run build
 npm run start
 ```
 
-Send `/start` to choose English, Русский, or 简体中文 (Simplified Chinese). The bot saves each user's choice in SQLite for commands, checkout, and order notifications. Send `/start` again to change it.
+Send `/start` in a private chat. The bot follows the Telegram language (English, Русский, or 简体中文) and defaults to English. It saves the language in SQLite for order notifications. After approving a checkout, the bot blocks other payment attempts on that invoice for 15 minutes while waiting for confirmation.
 
 ## Настройки Node.js-хостинга
 
@@ -54,7 +54,9 @@ Send `/start` to choose English, Русский, or 简体中文 (Simplified Chi
 
 Хеш в завершённом заказе относится к транзакции получателя. После неопределённого результата заказ получает статус `RECONCILIATION_REQUIRED`. Для сверки используйте запись `activation_submissions`, адреса, seqno и комментарий `Activation <номер заказа>`. Сначала проверьте транзакции обоих кошельков. Повторная отправка для такого заказа заблокирована.
 
-В рабочем режиме бот проверяет готовность провайдера каждые пять минут. После неудачной проверки повторяет её через 30 секунд. Если последняя транзакция кошелька отправителя та же, фоновая проверка использует ранее прочитанный seqno. Перед отправкой бот заново проверяет кошелёк и его seqno.
+В рабочем режиме бот проверяет провайдера каждые пять минут. При первом временном сбое бот повторяет проверку через 10 секунд, пока действителен предыдущий успешный результат (до шести минут с момента проверки). При повторном сбое, проблемах с балансом или ключом бот приостанавливает оплату и повторяет проверку каждые 30 секунд. Перед отправкой бот заново проверяет кошелёк и его seqno.
+
+При временных ошибках сети, HTTP 408, 429 и 5xx бот делает до трёх попыток чтения из TON Center с общей паузой между запросами. При потере ответа на отправку бот проверяет историю получателя. Для нового перевода бот сохраняет сумму GRAM при создании счёта. Для старых заказов без сохранённой суммы до первой отправки используется `ACTIVATION_AMOUNT_GRAM`.
 
 ## Журнал переводов
 

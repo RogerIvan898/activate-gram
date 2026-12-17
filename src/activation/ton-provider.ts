@@ -1,11 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { Address, beginCell, Cell, comment, contractAddress, external, internal, SendMode, storeMessage, toNano, type Transaction } from '@ton/core';
-import { tonCenterTransport } from './toncenter-transport.js';
+import { isTransientTonError, tonCenterTransport } from './toncenter-transport.js';
 import { WalletTg, walletTgInit } from './wallet-tg.js';
 import { mnemonicToPrivateKey } from '@ton/crypto';
 import { TonClient, WalletContractV4 } from '@ton/ton';
-import { TelegramClient } from '@mtcute/node';
-import { Api } from 'grammy';
+import { MtPeerNotFoundError, MtTimeoutError, TelegramClient, tl } from '@mtcute/node';
+import { Api, GrammyError } from 'grammy';
 import { env } from '../config/env.js';
 import type { AppDatabase } from '../db/database.js';
 import { ActivationError, type ActivationProvider, type ActivationTarget } from './provider.js';
@@ -14,6 +14,11 @@ import { logger } from '../utils/logger.js';
 // Mainnet WalletTg trampoline and initial storage layout from the TON WalletTg integration guide.
 const feeReserve = toNano('0.05');
 const healthIntervalMs = 5 * 60_000;
+const healthRetryMs = 30_000;
+
+function isTelegramTimeout(error: unknown): boolean {
+  return error instanceof MtTimeoutError || (tl.RpcError.is(error) && error.text === 'TIMEOUT');
+}
 
 export function recipientInit(key: Uint8Array, address: Address) {
   if (key.length !== 32) throw new Error('Invalid WalletTg public key');
@@ -44,8 +49,13 @@ interface Chain {
 
 export class TonActivationProvider implements ActivationProvider {
   private healthyUntil = 0;
+  private retryingHealthCheck = false;
   private lastSenderCheck?: { hash: string; seqno: number };
-  public readinessReason = 'Checking Telegram session and sender wallet';
+  private healthStatus = 'Checking Telegram session and sender wallet';
+  public get readinessReason(): string {
+    if (!this.ready && this.healthyUntil > 0) return 'Sender wallet health check expired';
+    return this.healthStatus;
+  }
   public get ready(): boolean { return Date.now() < this.healthyUntil; }
 
   canCheckout(orderId: string): boolean {
@@ -58,7 +68,7 @@ export class TonActivationProvider implements ActivationProvider {
     private readonly amount: bigint, private readonly lookup: Lookup,
   ) {}
 
-  private async checkSender(background: boolean) {
+  private async checkSender(background: boolean, amount = this.amount) {
     const state = await this.rpc.getContractState(this.wallet.address);
     // The TON SDK attaches this wallet's verified StateInit to its first external message.
     const firstSend = this.wallet instanceof WalletTg && state.state === 'uninitialized';
@@ -68,7 +78,7 @@ export class TonActivationProvider implements ActivationProvider {
     if (!firstSend && (state.state !== 'active' || !state.code || !Cell.fromBoc(state.code)[0]?.equals(this.wallet.init.code))) {
       throw new Error('Sender wallet must be active with matching contract code');
     }
-    if (state.balance < this.amount + feeReserve) throw new Error('Insufficient sender balance including fees');
+    if (state.balance < amount + feeReserve) throw new Error('Insufficient sender balance including fees');
     const hash = state.lastTransaction?.hash;
     const cached = this.lastSenderCheck;
     let seqno = 0;
@@ -84,7 +94,7 @@ export class TonActivationProvider implements ActivationProvider {
     return { seqno, deploySender: firstSend };
   }
 
-  async refresh(probeTelegram: () => Promise<void>): Promise<void> {
+  async refresh(probeTelegram: () => Promise<void>): Promise<number> {
     const previousReason = this.readinessReason;
     let stage = 'telegram_probe';
     try {
@@ -92,20 +102,40 @@ export class TonActivationProvider implements ActivationProvider {
       stage = 'sender_check';
       await this.checkSender(true);
       this.healthyUntil = Date.now() + healthIntervalMs + 60_000;
-      this.readinessReason = 'Ready';
+      this.retryingHealthCheck = false;
+      this.healthStatus = 'Ready';
       if (previousReason !== this.readinessReason) logger.info('Провайдер готов, очередь переводов доступна');
+      return healthIntervalMs;
     } catch (error) {
+      // One transient failure can use the previous check, but never extend its expiry.
+      if (this.ready && !this.retryingHealthCheck && (isTelegramTimeout(error) || isTransientTonError(error))) {
+        this.retryingHealthCheck = true;
+        this.healthStatus = 'Retrying provider health check';
+        logger.warn({ stage, error }, 'Временная ошибка проверки провайдера, повтор через 10 секунд');
+        return 10_000;
+      }
       this.healthyUntil = 0;
-      this.readinessReason = error instanceof Error && ['Insufficient sender balance including fees', 'Sender wallet must be active with matching contract code', 'WalletTg signing key mismatch', 'Sender has an unresolved submission'].includes(error.message)
+      this.healthStatus = error instanceof Error && ['Insufficient sender balance including fees', 'Sender wallet must be active with matching contract code', 'WalletTg signing key mismatch', 'Sender has an unresolved submission'].includes(error.message)
         ? error.message : 'Could not verify MTProto wallet access or TON Center availability';
       if (previousReason !== this.readinessReason) {
         logger.warn({ stage, reason: this.readinessReason, error }, 'Провайдер недоступен, выдача заказов приостановлена');
       }
+      return healthRetryMs;
     }
   }
 
   private async recipient(id: number) {
-    const record = await this.lookup(id);
+    const record = await this.lookup(id).catch(async error => {
+      if (!isTelegramTimeout(error)) throw error;
+      await sleep(500);
+      return this.lookup(id);
+    }).catch(error => {
+      if (tl.RpcError.is(error) && error.text === 'WALLET_UNAVAILABLE') {
+        logger.info({ stage: 'recipient_lookup' }, 'Telegram сообщил, что кошелёк получателя недоступен');
+        return undefined;
+      }
+      throw error;
+    });
     if (!record) return;
     const state = (await this.rpc.getContractState(record.address)).state;
     if (state !== 'uninitialized') return { address: record.address, state };
@@ -135,13 +165,14 @@ export class TonActivationProvider implements ActivationProvider {
       try {
         logger.info({ orderId, stage }, 'Проверка кошелька получателя перед отправкой');
         const target = await this.recipient(targetUserId);
-        const amount = this.amount;
+        const quotedAmount = this.db.getOrderById(orderId)?.amountGram;
+        const amount = quotedAmount ? toNano(quotedAmount) : this.amount;
         if (!target || (!target.init && target.state !== 'active') || target.address.toRawString() !== this.db.targetAddress(orderId)) {
           throw new ActivationError('Wallet unavailable or changed since checkout', 'permanent', 'not_sent');
         }
         stage = 'sender_check';
         logger.info({ orderId, stage, amountNano: amount.toString() }, 'Проверка баланса и seqno отправителя');
-        const { seqno, deploySender } = await this.checkSender(false);
+        const { seqno, deploySender } = await this.checkSender(false, amount);
         stage = 'prepare_transfer';
         const transfer = await this.wallet.createTransfer({
           seqno, secretKey: this.signingKey, sendMode: this.wallet instanceof WalletTg
@@ -245,9 +276,13 @@ export async function connectTonProvider(db: AppDatabase) {
   await mt.importSession(MTPROTO_SESSION);
   const lookup: Lookup = async id => {
     // An MTProto user session may need a public username to obtain the access hash for an unfamiliar peer.
-    const peer = await mt.resolveUser(id).catch(async () => {
-      const chat = await api.getChat(id);
-      if (chat.type !== 'private' || chat.id !== id || !chat.username) return undefined;
+    const peer = await mt.resolveUser(id).catch(async error => {
+      if (!(error instanceof MtPeerNotFoundError)) throw error;
+      const chat = await api.getChat(id).catch(error => {
+        if (error instanceof GrammyError && error.error_code === 400 && /chat not found/i.test(error.description)) return undefined;
+        throw error;
+      });
+      if (chat?.type !== 'private' || chat.id !== id || !chat.username) return undefined;
       return mt.resolveUser(chat.username, true);
     });
     if (!peer || (peer._ === 'inputUser' && peer.userId !== id)) return;
@@ -259,7 +294,10 @@ export async function connectTonProvider(db: AppDatabase) {
   const chain: Chain = {
     getContractState: address => rpc.getContractState(address),
     getTransactions: (address, options) => rpc.getTransactions(address, options),
-    getSeqno: () => sender.getSeqno(),
+    // V4's getSeqno would fetch the contract state a second time after checkSender.
+    getSeqno: async () => wallet instanceof WalletTg
+      ? sender.getSeqno()
+      : (await rpc.runMethod(wallet.address, 'seqno')).stack.readNumber(),
     send: message => rpc.sendFile(message.toBoc()),
   };
   const provider = new TonActivationProvider(db, chain, wallet, keys.secretKey, amount, lookup);
@@ -269,8 +307,8 @@ export async function connectTonProvider(db: AppDatabase) {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
   const refresh = async () => {
-    await provider.refresh(probe);
-    if (!stopped) timer = setTimeout(() => void refresh(), provider.ready ? healthIntervalMs : 30_000);
+    const delayMs = await provider.refresh(probe);
+    if (!stopped) timer = setTimeout(() => void refresh(), delayMs);
   };
   void refresh();
   return { provider, close: async () => { stopped = true; clearTimeout(timer); await mt.destroy(); } };

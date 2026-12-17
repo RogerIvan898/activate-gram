@@ -3,6 +3,14 @@ import axios, { type AxiosAdapter } from 'axios';
 import { logger } from '../utils/logger.js';
 
 const reads = new Set(['getAddressInformation', 'getTransactions', 'runGetMethod']);
+const networkErrors = new Set(['EAI_AGAIN', 'ETIMEDOUT', 'ECONNABORTED', 'ECONNRESET', 'EPIPE', 'ECONNREFUSED']);
+
+export function isTransientTonError(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  const status = error.response?.status;
+  if (status !== undefined) return status === 429 || status === 408 || (status >= 500 && status < 600);
+  return networkErrors.has(error.code ?? '');
+}
 
 function retryDelay(header: unknown, fallback: number): number {
   if (typeof header !== 'string' && typeof header !== 'number') return fallback;
@@ -30,10 +38,13 @@ export function tonCenterTransport(
         try {
           return await dispatch(config);
         } catch (error) {
-          if (axios.isAxiosError(error) && error.response?.status === 429) {
-            const delayMs = retryDelay(error.response.headers['retry-after'], Math.max(intervalMs, 1000) * 2 ** attempt);
+          if (axios.isAxiosError(error) && isTransientTonError(error)) {
+            const limited = error.response?.status === 429;
+            const baseDelay = limited ? Math.max(intervalMs, 1000) * 2 : intervalMs;
+            const delayMs = retryDelay(error.response?.headers['retry-after'], baseDelay * 2 ** (attempt - 1));
             nextRequest = Date.now() + delayMs;
-            logger.warn({ rpcMethod: method, attempt, delayMs }, 'TON Center 429: общая пауза перед следующим RPC-запросом');
+            logger.warn({ rpcMethod: method, attempt, delayMs, error },
+              limited ? 'TON Center 429: общая пауза перед следующим RPC-запросом' : 'Временная ошибка связи с TON Center');
           }
           throw error;
         } finally {
@@ -44,7 +55,7 @@ export function tonCenterTransport(
       try {
         return await request;
       } catch (error) {
-        if (!reads.has(method) || attempt >= 3 || !axios.isAxiosError(error) || error.response?.status !== 429) throw error;
+        if (!reads.has(method) || attempt >= 3 || !isTransientTonError(error) || nextRequest - Date.now() > 15_000) throw error;
       }
     }
   };

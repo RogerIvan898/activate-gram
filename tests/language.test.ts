@@ -164,6 +164,9 @@ test('new invoices use the current price and existing invoices retain their chec
     for (const [total_amount, ok] of [[40, false], [50, true]] as const) {
       expect((await bot.send({ pre_checkout_query: { ...checkout, total_amount } }))?.payload).toMatchObject({ ok });
     }
+    expect((await bot.send({ pre_checkout_query: { ...checkout, total_amount: 50 } }))?.payload).toMatchObject({ ok: true });
+    expect((await bot.send({ pre_checkout_query: { ...checkout, id: 'second', total_amount: 50 } }))?.payload)
+      .toMatchObject({ ok: false, error_message: expect.stringContaining('already in progress') });
     const receipt = await bot.send({ message: { ...message, successful_payment: {
       currency: 'XTR', invoice_payload: oldOrder.id, total_amount: 50,
       telegram_payment_charge_id: 'old-price-charge', provider_payment_charge_id: '',
@@ -172,6 +175,31 @@ test('new invoices use the current price and existing invoices retain their chec
   } finally {
     env.PRICE_STARS = configuredPrice;
   }
+});
+
+test('group menus and old buttons never expose invoices or admin stats', async () => {
+  env.ADMIN_IDS = [from.id];
+  const bot = botFixture({
+    ready: true, readinessReason: '',
+    inspectTarget: async () => { throw new Error('Unexpected wallet lookup'); },
+    activate: async () => { throw new Error('Unexpected transfer'); },
+  });
+  const group = { ...message, chat: { type: 'group' as const, id: -1, title: 'Group' } };
+  const command = (text: string) => bot.send({ message: { ...group, text,
+    entities: [{ type: 'bot_command', offset: 0, length: text.length }] } });
+  const redirect = { method: 'sendMessage', payload: {
+    reply_markup: { inline_keyboard: [[{ url: 'https://t.me/test_bot?start=wallet' }]] },
+  } };
+  expect(await command('/start')).toMatchObject(redirect);
+  for (const data of ['activation:self', 'activation:friend']) {
+    expect(await bot.send({ callback_query: { id: 'query', from, message: group, chat_instance: 'group', data } }))
+      .toMatchObject(redirect);
+    expect(bot.calls.map(call => call.method)).toEqual(['answerCallbackQuery', 'sendMessage']);
+  }
+  expect(await bot.send({ message: { ...group, text: '202' } })).toBeUndefined();
+  expect(db.getRecentOrdersByBuyer(from.id)).toHaveLength(0);
+  expect(await command('/admin')).toBeUndefined();
+  expect(await bot.command('/admin')).toMatchObject({ method: 'sendMessage' });
 });
 
 test('order history requested in a group opens only in the private chat', async () => {
@@ -198,6 +226,43 @@ test('an undelivered invoice releases the pending slot and the buyer can retry',
   expect(order?.status).toBe('EXPIRED');
   bot.failures.clear();
   expect((await bot.click('activation:self'))?.method).toBe('sendInvoice');
+});
+
+test('double tap sends one invoice and a failed notification cannot block a paid order', async () => {
+  const onPaid = vi.fn();
+  const inspectTarget = vi.fn(async (userId: number) => ({ userId, username: null, alreadyActive: true, canActivate: false }));
+  const bot = botFixture({
+    ready: true, readinessReason: '',
+    inspectTarget,
+    activate: async () => { throw new Error('Unexpected transfer'); },
+  }, onPaid);
+  expect((await bot.click('activation:self'))?.method).toBe('sendInvoice');
+  expect((await bot.click('activation:self'))?.payload).toMatchObject({ text: expect.stringContaining('already an invoice') });
+  expect(inspectTarget).toHaveBeenCalledTimes(1);
+  const orders = db.getRecentOrdersByBuyer(from.id);
+  expect(orders).toHaveLength(1);
+  const order = orders[0]!;
+  expect(order.amountGram).toBe(env.ACTIVATION_AMOUNT_GRAM);
+  const invoice = { invoice_payload: order.id, currency: 'XTR', total_amount: order.expectedStars };
+  await bot.send({ pre_checkout_query: { ...invoice, id: 'query', from } });
+  bot.failures.add('sendMessage');
+  const payment = { ...invoice, telegram_payment_charge_id: 'paid-once', provider_payment_charge_id: '' };
+  await bot.send({ message: { ...message, successful_payment: payment } });
+  await bot.send({ message: { ...message, successful_payment: payment } });
+  expect(onPaid).toHaveBeenCalledExactlyOnceWith(order.id);
+  expect(db.getOrderById(order.id)?.status).toBe('PAID');
+  expect((await bot.click('activation:self'))?.method).toBe('sendInvoice');
+});
+
+test('an unavailable recipient receives a wallet-specific response and no invoice', async () => {
+  const bot = botFixture({
+    ready: true, readinessReason: '',
+    inspectTarget: async userId => ({ userId, username: null, alreadyActive: false, canActivate: false }),
+    activate: async () => { throw new Error('Unexpected transfer'); },
+  });
+  from.language_code = 'ru';
+  expect((await bot.click('activation:self'))?.payload).toMatchObject({ text: expect.stringContaining('Кошелёк получателя недоступен') });
+  expect(db.getRecentOrdersByBuyer(from.id)).toHaveLength(0);
 });
 
 test('obsolete buttons return to the current menu without creating an order', async () => {

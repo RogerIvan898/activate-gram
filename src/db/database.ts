@@ -4,6 +4,8 @@ import Database from 'better-sqlite3';
 import type { Language } from '../bot/messages.js';
 import { logger } from '../utils/logger.js';
 
+const checkoutWindowMs = 15 * 60_000;
+
 export type OrderStatus =
   | 'PENDING_PAYMENT'
   | 'PAID'
@@ -21,6 +23,7 @@ interface OrderRow {
   target_tg_id: number;
   status: OrderStatus;
   expected_stars: number;
+  amount_gram: string | null;
   payment_ref: string | null;
   activation_ref: string | null;
   error_message: string | null;
@@ -38,6 +41,7 @@ export interface Order {
   targetTgId: number;
   status: OrderStatus;
   expectedStars: number;
+  amountGram: string | null;
   paymentRef: string | null;
   activationRef: string | null;
   errorMessage: string | null;
@@ -51,6 +55,7 @@ export interface Order {
 
 export interface NewOrder {
   targetAddress?: string;
+  amountGram?: string;
   id: string;
   buyerTgId: number;
   targetTgId: number;
@@ -59,7 +64,7 @@ export interface NewOrder {
   maxPendingOrders: number;
 }
 
-export type CheckoutApproval = 'approved' | 'not_found' | 'wrong_buyer' | 'wrong_amount' | 'wrong_currency' | 'not_payable' | 'expired';
+export type CheckoutApproval = 'approved' | 'not_found' | 'wrong_buyer' | 'wrong_amount' | 'wrong_currency' | 'not_payable' | 'expired' | 'in_progress';
 export type PaymentConfirmation = 'paid' | 'duplicate' | 'not_found' | 'wrong_buyer' | 'wrong_amount' | 'wrong_currency' | 'not_approved' | 'already_processed';
 
 function fromRow(row: OrderRow): Order {
@@ -69,6 +74,7 @@ function fromRow(row: OrderRow): Order {
     targetTgId: row.target_tg_id,
     status: row.status,
     expectedStars: row.expected_stars,
+    amountGram: row.amount_gram,
     paymentRef: row.payment_ref,
     activationRef: row.activation_ref,
     errorMessage: row.error_message,
@@ -119,12 +125,14 @@ export class AppDatabase {
           'REFUND_REQUIRED', 'REFUNDED', 'EXPIRED', 'RECONCILIATION_REQUIRED'
         )),
         expected_stars INTEGER NOT NULL CHECK(expected_stars > 0),
+        amount_gram TEXT,
         payment_ref TEXT UNIQUE,
         activation_ref TEXT,
         error_message TEXT,
         retry_count INTEGER NOT NULL DEFAULT 0,
         next_retry_at INTEGER NOT NULL DEFAULT 0,
         checkout_approved_at INTEGER,
+        checkout_query_id TEXT,
         expires_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -157,6 +165,12 @@ export class AppDatabase {
     `);
 
     this.sql.transaction(() => {
+      if (!this.sql.prepare("SELECT 1 FROM pragma_table_info('orders') WHERE name = 'amount_gram'").get()) {
+        this.sql.exec('ALTER TABLE orders ADD COLUMN amount_gram TEXT');
+      }
+      if (!this.sql.prepare("SELECT 1 FROM pragma_table_info('orders') WHERE name = 'checkout_query_id'").get()) {
+        this.sql.exec('ALTER TABLE orders ADD COLUMN checkout_query_id TEXT');
+      }
       const oldSchema = this.sql.prepare<[], { sql: string }>(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='activation_submissions'",
       ).get()?.sql;
@@ -197,27 +211,33 @@ export class AppDatabase {
     ).run(userId, language);
   }
 
+  public checkInvoiceLimit(input: Omit<NewOrder, 'id' | 'expiresAt' | 'targetAddress'>): void {
+    const now = Date.now();
+    const pending = this.sql.prepare(
+      `SELECT COUNT(*) AS count,
+        MAX(target_tg_id = ? AND expected_stars = ? AND amount_gram = ? AND created_at > ?) AS recent
+       FROM orders WHERE buyer_tg_id = ? AND status = 'PENDING_PAYMENT' AND expires_at > ?`,
+    ).get(input.targetTgId, input.expectedStars, input.amountGram ?? null, now - 10_000, input.buyerTgId, now) as {
+      count: number; recent: number | null;
+    };
+    if (pending.recent) throw new Error('RECENT_INVOICE');
+    if (pending.count >= input.maxPendingOrders) throw new Error('PENDING_ORDER_LIMIT');
+  }
+
   public createPendingOrder(input: NewOrder): Order {
     const now = Date.now();
     const create = this.sql.transaction(() => {
-      const countRow = this.sql
-        .prepare<[number, number], { count: number }>(
-          "SELECT COUNT(*) AS count FROM orders WHERE buyer_tg_id = ? AND status = 'PENDING_PAYMENT' AND expires_at > ?",
-        )
-        .get(input.buyerTgId, now);
-
-      if ((countRow?.count ?? 0) >= input.maxPendingOrders) {
-        throw new Error('PENDING_ORDER_LIMIT');
-      }
+      // Recheck atomically in case another invoice arrived during the wallet lookup.
+      this.checkInvoiceLimit(input);
 
       this.sql
         .prepare(
           `INSERT INTO orders (
-            id, buyer_tg_id, target_tg_id, status, expected_stars,
+            id, buyer_tg_id, target_tg_id, status, expected_stars, amount_gram,
             expires_at, created_at, updated_at
-          ) VALUES (?, ?, ?, 'PENDING_PAYMENT', ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, 'PENDING_PAYMENT', ?, ?, ?, ?, ?)`,
         )
-        .run(input.id, input.buyerTgId, input.targetTgId, input.expectedStars, input.expiresAt, now, now);
+        .run(input.id, input.buyerTgId, input.targetTgId, input.expectedStars, input.amountGram ?? null, input.expiresAt, now, now);
 
       const row = this.getOrderById(input.id);
       if (input.targetAddress) {
@@ -266,6 +286,7 @@ export class AppDatabase {
   }
 
   public approveCheckout(input: {
+    queryId?: string;
     orderId: string;
     buyerTgId: number;
     currency: string;
@@ -278,16 +299,23 @@ export class AppDatabase {
     if (input.totalAmount !== order.expectedStars) return 'wrong_amount';
     if (order.status === 'EXPIRED') return 'expired';
     if (order.status !== 'PENDING_PAYMENT') return 'not_payable';
-    if (order.expiresAt <= Date.now()) return 'expired';
+    const now = Date.now();
+    if (order.expiresAt <= now) return 'expired';
 
+    // Only a replay of the same Telegram query may reuse a live approval.
     const result = this.sql
       .prepare(
-        `UPDATE orders SET checkout_approved_at = ?, updated_at = ?
-         WHERE id = ? AND status = 'PENDING_PAYMENT' AND buyer_tg_id = ? AND expires_at > ?`,
+        `UPDATE orders SET checkout_approved_at = ?, checkout_query_id = ?, updated_at = ?
+         WHERE id = ? AND status = 'PENDING_PAYMENT' AND buyer_tg_id = ? AND expires_at > ?
+           AND (checkout_approved_at IS NULL OR checkout_approved_at <= ?)`,
       )
-      .run(Date.now(), Date.now(), input.orderId, input.buyerTgId, Date.now());
-
-    return result.changes === 1 ? 'approved' : 'not_payable';
+      .run(now, input.queryId ?? null, now, input.orderId, input.buyerTgId, now, now - checkoutWindowMs);
+    if (result.changes === 1) return 'approved';
+    const pending = this.sql.prepare<[string], { checkout_query_id: string | null }>(
+      "SELECT checkout_query_id FROM orders WHERE id = ? AND status = 'PENDING_PAYMENT'",
+    ).get(input.orderId);
+    if (!pending) return 'not_payable';
+    return pending.checkout_query_id === input.queryId ? 'approved' : 'in_progress';
   }
 
   public confirmStarsPayment(input: {
@@ -297,6 +325,11 @@ export class AppDatabase {
     totalAmount: number;
     chargeId: string;
   }): PaymentConfirmation {
+    // A previously unmatched charge may already have been refunded, even if
+    // the invoice has since received a valid pre-checkout query.
+    if (this.sql.prepare('SELECT 1 FROM payment_exceptions WHERE charge_id = ?').get(input.chargeId)) {
+      return 'duplicate';
+    }
     const order = this.getOrderById(input.orderId);
     if (!order) return 'not_found';
 
@@ -310,7 +343,7 @@ export class AppDatabase {
     if (order.checkoutApprovedAt === null) return 'not_approved';
 
     const now = Date.now();
-    if (order.checkoutApprovedAt < now - 15 * 60_000) return 'not_approved';
+    if (order.checkoutApprovedAt <= now - checkoutWindowMs) return 'not_approved';
     try {
       const result = this.sql
         .prepare(
@@ -437,7 +470,8 @@ export class AppDatabase {
   public markOrderFailed(orderId: string, error: string): void {
     this.sql
       .prepare(
-        `UPDATE orders SET status = 'FAILED', error_message = ?, updated_at = ?
+        `UPDATE orders SET status = CASE WHEN payment_ref IS NULL THEN 'FAILED' ELSE 'REFUND_REQUIRED' END,
+         error_message = ?, updated_at = ?
          WHERE id = ? AND status = 'PROCESSING'`,
       )
       .run(error.slice(0, 1000), Date.now(), orderId);
@@ -456,7 +490,7 @@ export class AppDatabase {
     this.sql
       .prepare(
         `UPDATE orders SET status = 'REFUND_REQUIRED', error_message = ?, updated_at = ?
-         WHERE id = ? AND status = 'FAILED'`,
+         WHERE id = ? AND status IN ('FAILED', 'REFUND_REQUIRED')`,
       )
       .run(error.slice(0, 1000), Date.now(), orderId);
   }
@@ -484,7 +518,7 @@ export class AppDatabase {
          WHERE status = 'PENDING_PAYMENT' AND expires_at <= ?
            AND (checkout_approved_at IS NULL OR checkout_approved_at <= ?)`,
       )
-      .run(Date.now(), Date.now(), Date.now() - 15 * 60_000);
+      .run(Date.now(), Date.now(), Date.now() - checkoutWindowMs);
     return result.changes;
   }
 

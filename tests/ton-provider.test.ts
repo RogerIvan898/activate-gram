@@ -3,9 +3,54 @@ import { Address, comment, toNano } from '@ton/core';
 import { keyPairFromSeed } from '@ton/crypto';
 import { Blockchain } from '@ton/sandbox';
 import { WalletContractV4 } from '@ton/ton';
+import { tl } from '@mtcute/node';
+import { AxiosError } from 'axios';
 import { WalletTg } from '../src/activation/wallet-tg.js';
 import { AppDatabase } from '../src/db/database.js';
 import { confirmsActivation, recipientInit, TonActivationProvider } from '../src/activation/ton-provider.js';
+
+test('health retries a brief network failure only after successful verification and fails closed on repeated or permanent errors', async () => {
+  const db = new AppDatabase(':memory:');
+  const keys = keyPairFromSeed(Buffer.alloc(32, 1));
+  const wallet = WalletContractV4.create({ workchain: 0, publicKey: keys.publicKey });
+  const state = { state: 'active', code: wallet.init.code.toBoc(), balance: toNano('1'), lastTransaction: null };
+  const getContractState = vi.fn(async () => state);
+  const lookup = vi.fn(async () => ({ address: wallet.address, key: keys.publicKey }));
+  const provider = new TonActivationProvider(db, {
+    getContractState, getSeqno: async () => 1, send: async () => { throw new Error('Unexpected broadcast'); },
+    getTransactions: async () => [],
+  }, wallet, keys.secretKey, toNano('0.1'), lookup);
+  const timeout = async () => { throw new tl.RpcError(400, 'TIMEOUT'); };
+  const ok = async () => {};
+  try {
+    await provider.refresh(timeout);
+    expect(provider.ready).toBe(false);
+    expect(await provider.refresh(ok)).toBe(300_000);
+    expect(await provider.refresh(timeout)).toBe(10_000);
+    expect(provider.ready).toBe(true);
+    await provider.refresh(timeout);
+    expect(provider.ready).toBe(false);
+    await provider.refresh(ok);
+    getContractState.mockRejectedValueOnce(new AxiosError('DNS', 'EAI_AGAIN'));
+    expect(await provider.refresh(ok)).toBe(10_000);
+    expect(provider.ready).toBe(true);
+    await provider.refresh(ok);
+    getContractState.mockResolvedValueOnce({ ...state, balance: 0n });
+    await provider.refresh(ok);
+    expect(provider.ready).toBe(false);
+    expect(provider.readinessReason).toMatch(/Insufficient/);
+    await provider.refresh(ok);
+    lookup.mockRejectedValueOnce(new tl.RpcError(400, 'WALLET_UNAVAILABLE'));
+    await expect(provider.inspectTarget(42)).resolves.toMatchObject({ canActivate: false, alreadyActive: false });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    lookup.mockRejectedValueOnce(new tl.RpcError(400, 'TIMEOUT'));
+    await expect(provider.inspectTarget(42)).resolves.toMatchObject({ alreadyActive: true });
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(provider.ready).toBe(true);
+  } finally {
+    db.close();
+  }
+});
 
 test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction and handles a lost send acknowledgement exactly once', async version => {
   const blockchain = await Blockchain.create();
@@ -67,9 +112,10 @@ test.each(['V4R2', 'WalletTg'])('%s deploys WalletTg, confirms its transaction a
     await provider.refresh(async () => {});
     expect(getSeqno).toHaveBeenCalledTimes(1);
     expect(await provider.inspectTarget(42)).toMatchObject({ canActivate: false, alreadyActive: true });
-    db.createPendingOrder({ ...order, id: 'topup', targetAddress: address.toRawString() });
+    db.createPendingOrder({ ...order, id: 'topup', targetAddress: address.toRawString(), amountGram: '0.12' });
     const topUp = { targetUserId: 42, orderId: 'topup', idempotencyKey: 'topup' };
     const receipt = await provider.activate(topUp);
+    expect(db.submission('topup')?.amount).toBe(toNano('0.12').toString());
     expect(getSeqno).toHaveBeenCalledTimes(2);
     expect(receipt.transactionRef).not.toBe(result.transactionRef);
     expect(await provider.activate(topUp)).toEqual(receipt);
