@@ -19,7 +19,6 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
   BOT_TOKEN: z.string().regex(/^\d+:[A-Za-z0-9_-]{20,}$/, 'BOT_TOKEN does not look like a Telegram bot token'),
   ADMIN_IDS: adminIdsSchema,
-  SUPPORT_USERNAME: z.string().trim().regex(/^[A-Za-z0-9_]{5,32}$/).default('support'),
   DB_PATH: z.string().min(1).default('./data/activator-bun.sqlite'),
   PRICE_STARS: z.coerce.number().int().positive().default(40),
   ACTIVATION_PROVIDER: z.enum(['disabled', 'ton']).default('disabled'),

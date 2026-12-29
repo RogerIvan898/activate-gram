@@ -22,6 +22,13 @@ export type OrderStatus =
   | 'EXPIRED'
   | 'RECONCILIATION_REQUIRED';
 
+export interface BuyerSummary {
+  total: number;
+  completed: number;
+  active: number;
+  spentStars: number;
+}
+
 interface OrderRow {
   id: string;
   buyer_tg_id: number;
@@ -155,6 +162,12 @@ export class AppDatabase {
       CREATE INDEX IF NOT EXISTS idx_orders_expiry
         ON orders(status, expires_at);
 
+      CREATE TABLE IF NOT EXISTS pending_receipts (
+        order_id TEXT PRIMARY KEY REFERENCES orders(id),
+        bot_id INTEGER NOT NULL,
+        message_id INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS payment_exceptions (
         charge_id TEXT PRIMARY KEY,
         invoice_payload TEXT NOT NULL,
@@ -262,6 +275,33 @@ export class AppDatabase {
     return row ? fromRow(row) : null;
   }
 
+  public saveReceiptMessage(botId: number, orderId: string, buyer: number, messageId: number): boolean {
+    return this.sql.prepare(
+      `INSERT INTO pending_receipts (order_id, bot_id, message_id)
+       SELECT id, ?, ? FROM orders WHERE id = ? AND buyer_tg_id = ? AND payment_ref IS NOT NULL
+       ON CONFLICT(order_id) DO NOTHING`,
+    ).run(botId, messageId, orderId, buyer).changes === 1;
+  }
+
+  public receiptMessage(botId: number, orderId: string, buyer: number): number | undefined {
+    return this.sql.prepare<[number, string, number], { message_id: number }>(
+      `SELECT message_id FROM pending_receipts JOIN orders ON orders.id = order_id
+       WHERE bot_id = ? AND order_id = ? AND buyer_tg_id = ?`,
+    ).get(botId, orderId, buyer)?.message_id;
+  }
+
+  public clearReceiptMessage(botId: number, orderId: string, messageId: number): void {
+    this.sql.prepare('DELETE FROM pending_receipts WHERE bot_id = ? AND order_id = ? AND message_id = ?')
+      .run(botId, orderId, messageId);
+  }
+
+  public receiptsToRecover(botId: number) {
+    return this.sql.prepare<[number], { id: string }>(
+      `SELECT orders.id FROM pending_receipts JOIN orders ON orders.id = order_id
+       WHERE bot_id = ? AND status IN ('COMPLETED', 'RECONCILIATION_REQUIRED', 'FAILED', 'REFUNDED', 'REFUND_REQUIRED')`,
+    ).all(botId);
+  }
+
   public targetAddress(id: string): string | undefined {
     return this.sql.prepare<[string], { address: string }>('SELECT address FROM activation_targets WHERE order_id = ?').get(id)?.address;
   }
@@ -282,9 +322,10 @@ export class AppDatabase {
   }
 
   public getBuyerSummary(buyerTgId: number) {
-    return this.sql.prepare<[number], { total: number; completed: number; active: number }>(
+    return this.sql.prepare<[number], BuyerSummary>(
       `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed,
-        COUNT(*) FILTER (WHERE status IN ('PAID', 'PROCESSING', 'RECONCILIATION_REQUIRED')) AS active
+        COUNT(*) FILTER (WHERE status IN ('PAID', 'PROCESSING', 'RECONCILIATION_REQUIRED', 'REFUND_REQUIRED')) AS active,
+        COALESCE(SUM(expected_stars) FILTER (WHERE payment_ref IS NOT NULL AND status != 'REFUNDED'), 0) AS spentStars
        FROM orders WHERE buyer_tg_id = ?`,
     ).get(buyerTgId)!;
   }

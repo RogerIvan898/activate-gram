@@ -67,7 +67,7 @@ footer{margin-top:32px;padding-top:19px;border-top:1px solid var(--line);color:v
 <main>
 <header>
 <div class="brand"><svg viewBox="0 0 36 36" class="logo" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#0b5799"/><path fill="#b6efff" d="M5 14 12 8H24L31 14 18 29Z"/><path fill="#4da8f3" d="M5 14H31L18 29Z"/><path fill="#e8faff" d="M12 14 18 8 24 14 18 29Z"/><path fill="#80dbfc" d="M12 14H24L18 29Z"/></svg>Gram Wallet Activate</div>
-<span class="chip">46 тестов прошли</span>
+<span class="chip">81 тест пройден</span>
 </header>
 <h1>От выбора кошелька до квитанции</h1>
 <p class="intro">В меню сразу видны сумма и цена. Для перевода другу можно выбрать контакт, а после оплаты — проверить статус и скопировать хеш из истории.</p>
@@ -77,53 +77,61 @@ footer{margin-top:32px;padding-top:19px;border-top:1px solid var(--line);color:v
 <button type="button" aria-controls="choose" aria-pressed="false">Выбор получателя</button>
 <button type="button" aria-controls="invoice" aria-pressed="false">Счёт в Telegram</button>
 <button type="button" aria-controls="done" aria-pressed="false">Подтверждение</button>
+<button type="button" aria-controls="profile" aria-pressed="false">Профиль</button>
 <button type="button" aria-controls="history" aria-pressed="false">История</button>
 <button type="button" aria-controls="review" aria-pressed="false">Проверка перевода</button>
-<button type="button" aria-controls="help" aria-pressed="false">Помощь</button>
+<button type="button" aria-controls="help" aria-pressed="false">ℹ️ Инструкция</button>
 <button type="button" aria-controls="off" aria-pressed="false">Пауза переводов</button>
 </nav>
 <div aria-live="polite">
 <article id="home" class="stage">
-<div class="side"><div class="step">Экран 01 / 08</div><h2>Главное меню</h2><p>Пользователь сразу видит сумму в GRAM и стоимость в Stars. Один и тот же перевод активирует новый кошелёк или пополняет действующий.</p><p>Вместо выбора между двумя похожими услугами остаётся один вопрос — кому перевести средства. Зелёная и синяя кнопки подписаны, поэтому различить их можно и без цвета.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">💎 <b>Gram Wallet</b><blockquote>На кошелёк   <b>0,1 GRAM</b><br>К оплате   <b>40 ⭐</b> · Telegram Stars</blockquote>Перевод активирует новый кошелёк или пополнит действующий.<br><br><b>Кому отправить?</b>   ·   Помощь <span class="link">/help</span></div><div class="row"><span class="key success">На мой кошелёк</span></div>
-<div class="row"><span class="key primary">Отправить другу</span></div>
-<div class="row"><span class="key ">🧾 Мои заказы</span></div></div></div>
+<div class="side"><div class="step">Экран 01 / 09</div><h2>Главное меню</h2><p>Сумма и цена собраны в первой строке. Под кнопками выбора получателя доступны профиль и инструкция.</p><p>В сообщениях и кнопках используются обычные эмодзи. Их вид зависит от устройства.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">💎 <b>0,1 GRAM</b> за <b>40 ⭐️</b><br><br><b>Активируем</b> новый кошелёк<br>или <b>пополним</b> уже активный.<br><br>Кому отправить?</div><div class="row"><span class="key success">👛 Себе</span></div>
+<div class="row"><span class="key primary">🎁 Другу</span></div>
+<div class="row"><span class="key ">👤 Профиль</span><span class="key ">ℹ️ Инструкция</span></div></div></div>
 </article>
 <article id="choose" class="stage" hidden>
-<div class="side"><div class="step">Экран 02 / 08</div><h2>Выбор получателя</h2><p>Для друга доступны контакт из Telegram, публичное имя или числовой ID. Пример ввода находится в самом поле сообщения.</p><p>Бот запрашивает одного пользователя и его публичное имя, если оно есть. Телефон и фото не нужны. При ошибке можно сразу повторить ввод.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">🎁 <b>Кому отправить GRAM?</b><br><br>Нажмите «Выбрать контакт» или пришлите <b>@username</b> либо числовой <b>Telegram ID</b>.<br><br>Перед оплатой сверьте получателя в счёте.</div><div class="input">@username или Telegram ID</div><div class="row"><span class="key primary">👤 Выбрать контакт</span></div>
+<div class="side"><div class="step">Экран 02 / 09</div><h2>Выбор получателя</h2><p>Для друга доступны контакт из Telegram, публичное имя или числовой ID. Пример ввода находится в самом поле сообщения.</p><p>Бот запрашивает одного пользователя и его публичное имя, если оно есть. Телефон и фото не нужны. При ошибке можно сразу повторить ввод.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">🎁 <b>Кому отправить GRAM?</b><br><br>Выберите контакт или введите<br><b>@username</b> либо <b>Telegram ID</b> друга.</div><div class="input">@username или Telegram ID</div><div class="row"><span class="key primary">👤 Выбрать контакт</span></div>
 <div class="row"><span class="key ">‹ В меню</span></div></div></div>
 </article>
 <article id="invoice" class="stage" hidden>
-<div class="side"><div class="step">Экран 03 / 08</div><h2>Счёт в Telegram</h2><p>В счёте видны итоговая сумма, получатель, срок и цена кнопки оплаты. При выборе друга перед счётом приходит отдельная сводка.</p><p>Нажатие «Сменить адресата» закрывает неоплаченный счёт и возвращает к выбору. Уже подтверждаемую оплату прервать нельзя.</p></div>
+<div class="side"><div class="step">Экран 03 / 09</div><h2>Счёт в Telegram</h2><p>Получатель, сумма и срок действия собраны в счёте. Цена видна на кнопке оплаты. Бот убирает подсказку выбора друга после отправки счёта.</p><p>Нажатие «Сменить адресата» закрывает неоплаченный счёт и возвращает к выбору. Уже подтверждаемую оплату прервать нельзя.</p></div>
 <div class="chat"><div class="chatbody"><div class="bubble"><b>Активация Gram Wallet</b><br>0,1 GRAM → @example_user (ID 123456789). Сверьте получателя перед оплатой. Счёт действует 30 мин.</div><div class="row"><span class="key success">Оплатить 40 ⭐</span></div>
 <div class="row"><span class="key ">Сменить адресата</span><span class="key ">Отменить</span></div></div></div>
 </article>
 <article id="done" class="stage" hidden>
-<div class="side"><div class="step">Экран 04 / 08</div><h2>Подтверждение</h2><p>После оплаты бот отдельно сообщает, что перевод в очереди. В примере показана квитанция после подтверждения в сети.</p><p>В квитанции видны сумма, получатель и номер заказа. Длинный хеш можно скопировать отдельной кнопкой.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">✅ <b>Перевод подтверждён</b><blockquote><b>0,1 GRAM   ·   40 ⭐</b></blockquote>Получатель 123456789<br>Заказ <code>0AB5D162D457BBEA971E</code><br><br>Хеш транзакции<br><code>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</code></div><div class="row"><span class="key primary">Скопировать хеш</span></div>
-<div class="row"><span class="key ">🧾 Мои заказы</span><span class="key ">‹ В меню</span></div></div></div>
+<div class="side"><div class="step">Экран 04 / 09</div><h2>Подтверждение</h2><p>После оплаты бот показывает статус перевода, затем обновляет это сообщение до квитанции. Если сообщение недоступно, бот отправляет результат отдельно.</p><p>В квитанции видны сумма, получатель и номер заказа. Хеш можно скопировать отдельной кнопкой. Под ним бот благодарит за перевод.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">✅ <b>Перевод подтверждён</b><blockquote><b>0,1 GRAM   ·   40 ⭐</b></blockquote>Получатель 123456789<br>Заказ <code>0AB5D162D457BBEA971E</code><br><br>Хеш транзакции<br><code>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</code><br><br>Спасибо за доверие! 💙</div><div class="row"><span class="key primary">Скопировать хеш</span></div>
+<div class="row"><span class="key ">🧾 История переводов</span><span class="key ">‹ В меню</span></div></div></div>
+</article>
+<article id="profile" class="stage" hidden>
+<div class="side"><div class="step">Экран 05 / 09</div><h2>Профиль</h2><p>Профиль доступен только в личном чате. В расходах учтены подтверждённые платежи за вычетом завершённых возвратов. Число заказов видно на кнопке истории.</p><p>Профиль и история открываются в текущей карточке меню.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">👤 <b>Профиль</b> · <code>@example_user</code><br>Telegram ID   <code>123456789</code><br><br>✅ Выполнено   <b>2</b><br>🕓 В обработке   <b>1</b><br>💳 Потрачено   <b>120 ⭐</b></div>
+<div class="row"><span class="key primary">🧾 История · 3</span><span class="key">📋 Копировать ID</span></div>
+<div class="row"><span class="key">ℹ️ Инструкция</span><span class="key">‹ В меню</span></div></div></div>
 </article>
 <article id="history" class="stage" hidden>
-<div class="side"><div class="step">Экран 05 / 08</div><h2>История</h2><p>Сверху видны итоги по заказам пользователя. Ниже — один перевод, время создания в UTC и позиция в истории.</p><p>Листать можно всю историю. Количество GRAM и цена берутся из конкретного заказа. У старых записей без сохранённой суммы бот её не подставляет.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">🧾 <b>Мои заказы</b><br>Выполнено <b>2</b>   ·   В работе <b>1</b><br><br>✅ <b>Перевод подтверждён</b><blockquote><b>0,1 GRAM   ·   40 ⭐</b></blockquote>Получатель 123456789<br>Заказ <code>0AB5D162D457BBEA971E</code><br><br>Хеш транзакции<br><code>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</code><br><br><i>2026-12-29 14:20 UTC   ·   1 / 3</i></div><div class="row"><span class="key primary">Скопировать хеш</span></div>
+<div class="side"><div class="step">Экран 06 / 09</div><h2>История</h2><p>Сверху видны итоги по заказам пользователя. Ниже — один перевод, время создания в UTC и позиция в истории.</p><p>Листать можно всю историю. Количество GRAM и цена берутся из конкретного заказа. У старых записей без сохранённой суммы бот её не подставляет.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">🧾 <b>История переводов</b><br>Выполнено <b>2</b>   ·   В обработке <b>1</b><br><br>✅ <b>Перевод подтверждён</b><blockquote><b>0,1 GRAM   ·   40 ⭐</b></blockquote>Получатель 123456789<br>Заказ <code>0AB5D162D457BBEA971E</code><br><br>Хеш транзакции<br><code>0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef</code><br><br><i>2026-12-29 14:20 UTC   ·   1 / 3</i></div><div class="row"><span class="key primary">Скопировать хеш</span></div>
 <div class="row"><span class="key ">↻ Обновить</span><span class="key ">Раньше ›</span></div>
-<div class="row"><span class="key ">‹ В меню</span><span class="key ">Помощь</span></div></div></div>
+<div class="row"><span class="key ">👤 Профиль</span><span class="key ">‹ В меню</span></div></div></div>
 </article>
 <article id="review" class="stage" hidden>
-<div class="side"><div class="step">Экран 06 / 08</div><h2>Проверка перевода</h2><p>Когда сеть ещё не подтвердила перевод, бот предупреждает о риске повторной оплаты и предлагает написать в поддержку.</p><p>Номер заказа можно скопировать. При сверке, сбое перевода или проверке возврата в истории появляется кнопка связи с поддержкой.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">🧾 <b>Мои заказы</b><br>Выполнено <b>2</b>   ·   В работе <b>1</b><br><br>🔎 <b>Ожидает сверки с сетью</b><blockquote><b>0,1 GRAM   ·   40 ⭐</b></blockquote>Получатель 123456789<br>Заказ <code>0AB5D162D457BBEA971E</code><br><br>Подтверждения из сети пока нет. Сохраните номер заказа для поддержки. Повторно платить или отправлять GRAM не нужно.<br><br><i>2026-12-29 14:20 UTC   ·   2 / 3</i></div><div class="row"><span class="key ">Написать в поддержку ↗</span></div>
+<div class="side"><div class="step">Экран 07 / 09</div><h2>Проверка перевода</h2><p>Пока сеть подтверждает перевод, бот предупреждает о риске повторной оплаты.</p><p>Статус можно проверить кнопкой «Обновить».</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">🧾 <b>История переводов</b><br>Выполнено <b>2</b>   ·   В обработке <b>1</b><br><br>🔎 <b>Ожидает сверки с сетью</b><blockquote><b>0,1 GRAM   ·   40 ⭐</b></blockquote>Получатель 123456789<br>Заказ <code>0AB5D162D457BBEA971E</code><br><br>Сеть ещё не подтвердила перевод. Проверьте статус позже. Повторно платить или отправлять GRAM не нужно.<br><br><i>2026-12-29 14:20 UTC   ·   2 / 3</i></div>
 <div class="row"><span class="key ">‹ Новее</span><span class="key ">↻ Обновить</span><span class="key ">Раньше ›</span></div>
-<div class="row"><span class="key ">‹ В меню</span><span class="key ">Помощь</span></div></div></div>
+<div class="row"><span class="key ">👤 Профиль</span><span class="key ">‹ В меню</span></div></div></div>
 </article>
 <article id="help" class="stage" hidden>
-<div class="side"><div class="step">Экран 07 / 08</div><h2>Помощь</h2><p>Раздел открывается через /help, /paysupport и кнопку в истории. В нём собраны ответы на вопросы об активации и задержке перевода.</p><p>Контакт в примере вымышлен. В боте ссылка строится из настройки SUPPORT_USERNAME. Переход в поддержку сам по себе не отправляет сообщение.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">💬 <b>Помощь</b><br><br><b>Как активировать кошелёк?</b><br>Выберите получателя, сверьте его ID в счёте и оплатите звёздами Telegram. Активный кошелёк просто пополнится.<br><br><b>Оплатили, но нет перевода?</b><br>Проверьте «Мои заказы». Если перевод ещё в работе, не оплачивайте его повторно.<br><br>Напишите <span class="link">@example_support</span>. Приложите номер заказа и квитанцию Telegram.</div><div class="row"><span class="key primary">Написать в поддержку</span></div>
-<div class="row"><span class="key ">🧾 Мои заказы</span><span class="key ">‹ В меню</span></div></div></div>
+<div class="side"><div class="step">Экран 08 / 09</div><h2>Как отправить GRAM</h2><p>Инструкцию можно открыть из меню или профиля. Команды /help и /paysupport показывают те же подсказки.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">ℹ️ <b>Как отправить GRAM</b><br><br>1. <b>Выберите получателя</b> — себя или друга.<br>2. <b>Проверьте счёт</b> — имя, ID и сумму.<br>3. <b>Оплатите</b> через Telegram Stars.<br><br>Статус и хеш перевода — в истории /status.<br><br>Если звёзды списаны, <b>не платите повторно</b>.</div>
+<div class="row"><span class="key ">🧾 История переводов</span></div>
+<div class="row"><span class="key ">👤 Профиль</span><span class="key ">‹ В меню</span></div></div></div>
 </article>
 <article id="off" class="stage" hidden>
-<div class="side"><div class="step">Экран 08 / 08</div><h2>Пауза переводов</h2><p>Когда сервис временно недоступен, бот скрывает действия для новых переводов. Историю можно читать как обычно.</p><p>Даже если нажать старую кнопку из переписки, бот повторно проверит доступность сервиса. Для уже выставленного счёта проверка действует и на этапе оплаты.</p></div>
-<div class="chat"><div class="chatbody"><div class="bubble">💎 <b>Gram Wallet</b><br><br>Переводы временно приостановлены. Попробуйте позже. Статус прежних заказов можно проверить через <span class="link">/status</span>.</div><div class="row"><span class="key ">🧾 Мои заказы</span></div></div></div>
+<div class="side"><div class="step">Экран 09 / 09</div><h2>Пауза переводов</h2><p>Когда сервис временно недоступен, бот скрывает действия для новых переводов. Историю можно читать как обычно.</p><p>Даже если нажать старую кнопку из переписки, бот повторно проверит доступность сервиса. Для уже выставленного счёта проверка действует и на этапе оплаты.</p></div>
+<div class="chat"><div class="chatbody"><div class="bubble">💎 <b>Gram Wallet</b><br><br>Переводы временно приостановлены. Попробуйте позже. Статус прежних заказов можно проверить через <span class="link">/status</span>.</div><div class="row"><span class="key ">🧾 История переводов</span></div></div></div>
 </article>
 </div>
 <div class="caption">Выберите экран вверху. Это примеры с вымышленными данными. Кнопки в сообщениях показаны для ознакомления. Оформление зависит от клиента и темы Telegram.</div>
@@ -133,17 +141,17 @@ footer{margin-top:32px;padding-top:19px;border-top:1px solid var(--line);color:v
 <table class="compare">
 <thead><tr><th>Сценарий</th><th>Прежняя версия</th><th>Новая версия</th></tr></thead>
 <tbody>
-<tr><td>Старт</td><td>Цена повторялась в тексте и на обеих кнопках. После свободного текстового сообщения можно было остаться без ответа.</td><td>В русском меню стоимость и сумма собраны в одном блоке. Обычный текст вне выбора получателя снова открывает меню. Отдельно присланные цифры не создают заказ.</td></tr>
+<tr><td>Старт</td><td>В меню были две нейтральные кнопки выбора и история заказов.</td><td>В первой строке видны сумма и цена. Под кнопками «Себе» и «Другу» доступны профиль и инструкция.</td></tr>
 <tr><td>Перевод другу</td><td>Требовался числовой ID. Если он неизвестен, дальше пройти было сложно.</td><td>Есть выбор контакта и ввод по @username. При несовпадении ID с данными Telegram бот останавливает оформление. Ввод по ID сохранён.</td></tr>
 <tr><td>До оплаты</td><td>В счёте была только оплата. Для исправления ошибки приходилось создавать ещё один счёт.</td><td>Можно отменить счёт или сменить адресата. Проверяется владелец, статус счёта и отсутствие активного подтверждения. Занятое место в лимите освобождается.</td></tr>
-<tr><td>После оплаты</td><td>Последние десять заказов приходили одним списком. Хеш оставался в сообщении о завершении.</td><td>По одному заказу на экран. Доступны все записи покупателя, итоговые счётчики, время и сохранённые хеши. В чате есть быстрая связь с поддержкой.</td></tr>
-<tr><td>Помощь</td><td>Для вопросов об оплате нужно было знать команду /paysupport.</td><td>Команда сохранена. Добавлены /help, кнопка в истории и краткая подсказка о повторной оплате. Интерфейс поддерживает русский, английский и упрощённый китайский.</td></tr>
+<tr><td>После оплаты</td><td>Последние десять заказов приходили одним списком. Хеш оставался в сообщении о завершении.</td><td>Бот обновляет квитанцию даже после перезапуска с сохранённой базой. Если во время просмотра истории появился новый счёт, кнопка «Обновить» по-прежнему показывает выбранный заказ.</td></tr>
+<tr><td>Инструкция</td><td>Нужно было знать команду /paysupport.</td><td>Подсказки доступны из меню и профиля на русском, английском и китайском языках.</td></tr>
 </tbody></table>
 </section>
 <section class="block">
 <h2>Что проверено в Telegram Desktop</h2>
 <div class="notes">
-<div><h3>Gram Wallet Activate</h3><p>Открыты «Мои заказы», возврат в меню и «Другому пользователю». В старой переписке просмотрены приветственная карточка, счёт, сообщение об оплате и подтверждение перевода. Ввод ID закрыт без отправки данных.</p></div>
+<div><h3>Gram Wallet Activate</h3><p>Открыты «История переводов», возврат в меню и «Другому пользователю». В старой переписке просмотрены приветственная карточка, счёт, сообщение об оплате и подтверждение перевода. Ввод ID закрыт без отправки данных.</p></div>
 <div><h3>«Активировать кошелёк telegram 💎»</h3><p>Проверены помощь, профиль, пустая история, выбор своего кошелька, сводка до оплаты, смена получателя, варианты пополнения и экран выбора друга. Контакт не передавался, платёжные кнопки не нажимались.</p></div>
 <div><h3>Почему меню различаются</h3><p>В примере раздельные ветки для активации и пакетов пополнения. У Gram Wallet Activate настроен один размер перевода. Бот проверяет состояние кошелька и выбирает тип операции сам. Цена, объём и срок счёта по-прежнему зависят от настроек сервиса.</p></div>
 <div><h3>Какие данные нужны</h3><p>Имя проверяется через Telegram. Для заказа используется числовой ID. Устаревшие ответы на запрос контакта игнорируются. Журнал действий записывает тип кнопки без номера заказа и без введённого имени. В группах заказ оформляется через личный чат.</p></div>
@@ -152,26 +160,26 @@ footer{margin-top:32px;padding-top:19px;border-top:1px solid var(--line);color:v
 <section class="block">
 <h2>Локальная проверка</h2>
 <div class="tests">
-<div><strong>33 / 33</strong><span>Интерфейс и SQLite</span></div>
-<div><strong>46 / 46</strong><span>Все тесты в четырёх файлах</span></div>
+<div><strong>68 / 68</strong><span>Интерфейс и SQLite</span></div>
+<div><strong>81 / 81</strong><span>Все тесты в четырёх файлах</span></div>
 <div><strong>3 языка</strong><span>Меню, счёт, помощь и статусы</span></div>
 </div>
 <table class="compare"><thead><tr><th>Проверка</th><th>Команда</th><th>Результат</th></tr></thead><tbody>
-<tr><td>Сценарии</td><td><code>npm test -- tests/language.test.ts tests/database.test.ts</code></td><td>Все 33 теста прошли, включая 9 новых проверок. Они входят в итоговые 46.</td></tr>
-<tr><td>Типы и тесты</td><td><code>npm run check</code></td><td>После исправления типа необязательного метода поиска TypeScript прошёл без ошибок. Все 46 тестов прошли.</td></tr>
+<tr><td>Сценарии</td><td><code>npm test -- tests/language.test.ts tests/database.test.ts</code></td><td>54 проверки интерфейса и 14 проверок базы данных прошли. Проверены восстановление квитанции, отмена счёта и обновление истории.</td></tr>
+<tr><td>Типы и тесты</td><td><code>npm run check</code></td><td>TypeScript прошёл без ошибок. Всего прошёл 81 тест, включая 10 проверок транспорта TON Center и 3 проверки провайдера TON.</td></tr>
 <tr><td>Сборка</td><td><code>npm run build</code></td><td>JavaScript собран в dist. Для примеров на этой странице использованы тексты и раскладки кнопок из сборки.</td></tr>
 <tr><td>Правки</td><td><code>git diff --check</code></td><td>Ошибок пробелов в изменениях нет. Git сообщил о преобразовании LF в CRLF при следующей записи файлов в Windows.</td></tr>
 </tbody></table>
 </section>
 <section class="block">
 <h2>Границы проверки</h2>
-<p>В живых чатах проверены прежняя версия и пример. В этом отчёте проверены разметка восьми экранов и синтаксис скрипта. Встроенный браузер не открыл локальный файл, поэтому визуальная проверка отчёта не выполнена. Новую версию проверяли локально с тестовыми событиями Telegram, SQLite и песочницей TON. Реальный поиск чужого @username, выбор контакта, обновление клавиатуры на сервере Telegram и платёж в новой версии не выполнялись. У контакта без публичного имени Telegram иногда не позволяет получить данные кошелька. В этом случае счёт не выставляется.</p>
+<p>В Telegram Desktop у референса после 11 переходов осталось 22 сообщения. В локальном боте проверены переходы из меню в профиль, историю и обратно. Журнал зафиксировал три редактирования карточки без удаления. Сценарии выбора контакта и оплаты проверены на локальном стенде. Реальных списаний Stars и переводов GRAM не было.</p>
 <div class="notes">
 <div><h3>Публикация</h3><p>Рабочий бот и его профиль не менялись. Команда <code>npm run telegram-description</code> в проекте обновляет описание и список команд в личных чатах. Она не запускалась. Изменения обработчиков вступят в силу при развёртывании сборки.</p></div>
 <div><h3>Что осталось прежним</h3><p>Тариф, порядок списания Stars и механизм отправки GRAM сохранены. Нет новых зависимостей, рассылок, скидок или партнёрских программ. Кнопка выбора контакта не запрашивает доступ ко всей адресной книге.</p></div>
 </div>
 </section>
-<footer>Gram Wallet Activate · Отчёт об интерфейсе · 29 декабря 2026</footer>
+<footer>Gram Wallet Activate · Отчёт об интерфейсе · 30 декабря 2026</footer>
 </main>
 <script>
 const tabs = document.querySelectorAll('nav button');

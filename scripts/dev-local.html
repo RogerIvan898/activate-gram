@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gram Wallet Activate</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;display:grid;place-items:center;min-height:100dvh;background:#e9eff4;color:#172735;font:15px/1.37 "Segoe UI",sans-serif}
+article{width:min(100%,550px);height:min(94dvh,800px);display:flex;flex-direction:column;background:white;overflow:hidden;border-radius:20px;box-shadow:0 8px 32px #1730591a}
+header,form{display:flex;align-items:center;gap:12px;padding:13px 16px}
+header small{color:#527084;display:block}
+header svg{background:linear-gradient(145deg,#46c6fc,#2354ac);width:42px;height:42px;border-radius:50%;padding:8px;color:white}
+svg{width:18px;height:18px;vertical-align:-4px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+main{position:relative;flex:1;min-height:0;overflow:auto;padding:18px 14px 6px;background:radial-gradient(ellipse at 10% 15%,#c2e4c8,transparent 60%),radial-gradient(ellipse at 95% 80%,#deea9f,transparent 65%),#8ac39b}
+#chat{display:flex;flex-direction:column;min-height:100%;justify-content:flex-end;gap:11px}
+section{width:min(100%,397px);overflow-wrap:anywhere}
+.msg,.out{background:white;border-radius:14px 14px 14px 4px;padding:10px 13px;box-shadow:0 1px 2px #14371518;white-space:pre-line;overflow-wrap:anywhere}
+.out{background:#e7ffd8;align-self:flex-end;border-radius:14px 14px 4px 14px;max-width:90%;padding:7px 12px;color:#185b80}
+time{float:right;font-size:11px;color:#768992;margin:6px 0 0 9px}
+blockquote{margin:10px 0;padding:6px 9px;color:#15577a;border-left:3px solid #279dd3;border-radius:5px;background:#e6f4fb}
+blockquote:first-child{margin-top:0}
+blockquote:last-child{margin-bottom:0}
+code{color:#1265a1}
+.row{display:flex;gap:4px;margin-top:4px}
+button{border:none;cursor:pointer;border-radius:8px;min-height:41px;padding:7px 9px;font:600 14px "Segoe UI",sans-serif;background:#294d3c99;color:white}
+.row button{flex:1}
+button:hover{filter:brightness(1.09)}
+button:active{filter:brightness(.94)}
+button.success{background:#249f59}
+button.primary,form button{background:#168cd0}
+form{padding:8px;gap:7px}
+form button{border-radius:22px;padding-inline:13px}
+input{flex:1;min-width:0;font:16px "Segoe UI",sans-serif;border:0;padding:7px 2px}
+#picker:not(:empty){background:#e7eef4;padding:4px 8px 8px}
+#picker button:not(.primary),dialog button{background:white;color:#246391}
+dialog{border:0;border-radius:18px;width:min(90%,350px);color:inherit}
+dialog::backdrop{background:#0b203658}
+dialog button{display:block;width:100%;margin-top:8px;background:#ebf3fa}
+#notice{background:#183541;color:white;text-align:center;font-size:13px}
+#notice:not(:empty){padding:6px}
+body.studio{background:radial-gradient(ellipse at 50% 0%,#d6edff,transparent 67%),#f1f5f9;place-items:start center}
+#studio{width:min(1240px,100%);padding:clamp(18px,4vw,60px) clamp(14px,3vw,40px) 24px}
+.brand{font-size:12px;letter-spacing:.13em;font-weight:700;color:#126eab;text-transform:uppercase}
+h1{font-size:clamp(26px,3.3vw,40px);line-height:1.1;letter-spacing:-.04em;margin:12px 0 24px}
+nav{display:inline-flex;flex-wrap:wrap;gap:4px;padding:4px;background:white;box-shadow:0 1px 5px #2b587315;border-radius:13px}
+nav button{padding:7px 18px;min-height:36px;color:#4e6478;background:transparent;border-radius:10px}
+nav button[aria-pressed=true]{background:#167cc0;color:white}
+#looks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:24px 0 14px}
+.look{display:flex;flex-direction:column;background:white;overflow:hidden;border-radius:20px;box-shadow:0 4px 18px #1730590e;border:1px solid #e0e9f0;min-width:0}
+.look h2{display:flex;align-items:center;gap:9px;letter-spacing:-.02em;font-size:21px;margin:17px 18px 16px}
+.look h2 small{color:#1577ae;font-size:12px;font-weight:700;background:#e9f5ff;padding:5px 7px;border-radius:8px;letter-spacing:.02em}
+.sample{background:radial-gradient(ellipse at 0 0,#d7edbb,transparent 73%),linear-gradient(140deg,#80c3ad,#cde7a8);padding:20px 12px;flex:1;min-height:298px}
+.sample .row button{font-size:13px;padding:5px;min-height:40px;line-height:1.15}
+.sample .row button:disabled{cursor:default;filter:none}
+.sample .msg{font-size:15px;line-height:1.42;display:flow-root}
+.look footer{padding:16px 18px 18px;display:flex;flex-direction:column;justify-content:space-between;gap:13px;min-height:130px;color:#455b70}
+.try{display:block;text-align:center;padding:11px 6px;border-radius:11px;color:#0868a8;background:#eaf5ff;text-decoration:none;font-weight:600}
+.try:hover{background:#d7edff}
+#studio>small{color:#537084}
+#studioStatus{font-weight:600;color:#096aa3;padding-top:8px}
+@media(min-width:1021px) and (max-height:820px){
+ #studio{padding-block:20px 12px}
+ h1{margin:6px 0 14px;font-size:32px}
+ #looks{margin:16px 0 10px}
+ .sample{padding-block:14px;min-height:260px}
+ .look footer{min-height:0;padding-block:12px 14px}
+ .look h2{margin-block:12px}
+}
+@media(max-width:1020px){#looks{grid-template-columns:1fr;max-width:475px;margin-inline:auto}#studio{max-width:540px}.sample{min-height:0}.look footer{min-height:0}nav{display:flex}nav button{flex:1;padding-inline:5px;font-size:13px}}
+@media(max-width:570px){article{height:100dvh;border-radius:0}main{padding-inline:8px}button{min-height:44px;padding:7px 4px;font-size:13px}}
+</style>
+<div id="studio" hidden>
+<div class="brand">Gram Wallet Activate</div>
+<h1>Три варианта оформления</h1>
+<nav aria-label="Экран бота">
+<button data-screen="profile">Профиль</button><button data-screen="home">Меню</button>
+<button data-screen="orders">История</button><button data-screen="help">Инструкция</button>
+</nav>
+<div id="looks"></div>
+<small>Выберите экран, чтобы сравнить все три оформления.</small>
+<div id="studioStatus" role="status"></div>
+</div>
+<article>
+<header><svg viewBox="0 0 24 24"><path d="M2 5Q2 4 4 4H20Q22 4 22 5L12 21ZM12 4V21"/></svg>
+<div><b>Gram Wallet Activate</b><small>бот</small></div></header>
+<main><div id="chat" aria-live="polite"></div></main>
+<div role="status" id="notice"></div>
+<form><button type="button" id="menu">Меню</button><input autocomplete="off" aria-label="Сообщение" placeholder="Сообщение" maxlength="128"><button aria-label="Отправить">➤</button></form>
+<div id="picker"></div>
+</article>
+<dialog></dialog>
+<script>
+const $=s=>document.querySelector(s)
+const chat=$('#chat'),picker=$('#picker'),input=$('input'),dialog=$('dialog')
+const params=new URLSearchParams(location.search)
+let style='classic'
+function el(tag,parent,text){
+ const node=document.createElement(tag)
+ if(text)node.textContent=text
+ parent.append(node);return node
+}
+function renderText(target,raw){
+ const doc=new DOMParser().parseFromString(raw.replace(/\n*<blockquote>/g,'<blockquote>').replace(/<\/blockquote>\n*/g,'</blockquote>'),'text/html')
+ function fill(parent,origin){
+  for(const part of origin.childNodes){
+   if(part.nodeType===3)parent.append(part.textContent)
+   else if(['b','i','code','blockquote'].includes(part.localName))fill(el(part.localName,parent),part)
+   else parent.append(part.textContent)
+  }
+ }
+ fill(target,doc.body)
+}
+let contacts=[],busy=false,timer
+function note(s){clearTimeout(timer);$('#notice').textContent=s;timer=setTimeout(()=>$('#notice').textContent='',3200)}
+function choices(title,options){
+ dialog.replaceChildren();el('b',dialog,title)
+ for(const [label,fn] of options)el('button',dialog,label).onclick=()=>{dialog.close();fn()}
+ el('button',dialog,'Закрыть').onclick=()=>dialog.close()
+ dialog.showModal()
+}
+function keyboard(container,rows,p,onNavigate){
+ container.replaceChildren()
+ for(const row of rows||[]){
+  const line=el('div',container);line.className='row'
+  for(const key of row){
+   const b=el('button',line,key.text);b.className=key.style||''
+   b.onclick=async()=>{
+    if(key.request_users)choices('Выберите контакт',contacts.map(c=>[c.first_name+' · @'+c.username,()=>send({type:'contact',user_id:c.user_id,request_id:key.request_users.request_id},c.first_name)]))
+    else if(key.pay)choices('Подтверждение оплаты',[[key.text,()=>send({type:'checkout',id:p.payload})]])
+    else if(key.copy_text){
+     const notify=onNavigate?s=>$('#studioStatus').textContent=s:note
+     try{await navigator.clipboard.writeText(key.copy_text.text);notify('Скопировано')}catch{notify('Скопируйте значение из сообщения')}
+    }
+    else if(onNavigate)onNavigate(key.callback_data)
+    else if(key.callback_data)send({type:'callback',data:key.callback_data,message_id:p.message_id})
+    else say(key.text)
+   }
+  }
+ }
+}
+function render({method,payload:p}){
+ const markup=p.reply_markup||{}
+ if(method==='answerCallbackQuery'){if(p.text)note(p.text);return}
+ if(method==='answerPreCheckoutQuery'){note(p.ok?'Списано 0 ⭐':p.error_message);return}
+ if(method==='sendChatAction')return
+ if(markup.keyboard||markup.remove_keyboard||method==='sendInvoice'){
+  keyboard(picker,markup.keyboard,p)
+  input.placeholder=markup.input_field_placeholder||'Сообщение'
+ }
+ let box=document.getElementById('m'+p.message_id)
+ if(method==='deleteMessage'){box?.remove();return}
+ if(method==='editMessageReplyMarkup'){if(box)keyboard(box.lastElementChild,markup.inline_keyboard,p);return}
+ if(!box)box=el('section',chat)
+ box.id='m'+p.message_id;box.replaceChildren()
+ const text=el('div',box);text.className='msg'
+ if(method==='sendInvoice'){el('b',text,p.title);el('div',text,p.description)}
+ else if(p.parse_mode==='HTML')renderText(text,p.text)
+ else text.textContent=p.text
+ el('time',text,new Date().toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'}))
+ keyboard(el('div',box),markup.inline_keyboard,p)
+ box.scrollIntoView({block:'nearest'})
+}
+async function send(body,outgoing){
+ if(busy)return
+ busy=true
+ if(outgoing)el('div',chat,outgoing).className='out'
+ try{
+  const response=await fetch('/event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,style})})
+  if(!response.ok)throw Error()
+  const data=await response.json()
+  contacts=data.contacts
+  data.events.forEach(render)
+  if(!data.events.length)note('Откройте меню и выберите действие')
+  if(body.type!=='callback'||data.events.some(e=>e.method.startsWith('send')))chat.lastElementChild?.scrollIntoView({block:'end'})
+ }catch{note('Не удалось выполнить действие. Откройте меню заново.')}
+ finally{busy=false}
+}
+function say(text){return send({type:'text',text},text)}
+$('form').onsubmit=e=>{e.preventDefault();if(input.value.trim()&&!busy){say(input.value.trim());input.value=''}}
+$('#menu').onclick=()=>choices('Меню',[['Главная · /start',()=>say('/start')],['Профиль · /profile',()=>say('/profile')],['История переводов · /status',()=>say('/status')],['Как это работает · /help',()=>say('/help')]])
+const commands={profile:'/profile',home:'/start',orders:'/status',help:'/help'}
+function compare(looks,screen){
+ $('#looks').replaceChildren()
+ $('#studioStatus').textContent=''
+ for(const tab of document.querySelectorAll('nav button')){
+  tab.setAttribute('aria-pressed',String(tab.dataset.screen===screen))
+  tab.onclick=()=>compare(looks,tab.dataset.screen)
+ }
+ for(const [i,look] of looks.entries()){
+  const card=el('div',$('#looks'));card.className='look'
+  const title=el('h2',card,look.name)
+  title.prepend(el('small',title,'0'+(i+1)))
+  const sample=el('div',card);sample.className='sample'
+  const msg=el('div',sample);msg.className='msg'
+  const p=look[screen]
+  renderText(msg,p.text)
+  const link='/?style='+look.id+'&screen='+screen
+  keyboard(el('div',sample),p.reply_markup.inline_keyboard,p,async data=>{
+   const next=data.split(':')[1]
+   if(data.startsWith('menu:')&&Object.hasOwn(commands,next))return compare(looks,next)
+   if(busy)return
+   history.replaceState(null,'',link)
+   await openChat(look,screen)
+   const last=chat.lastElementChild
+   if(last?.id)await send({type:'callback',data,message_id:Number(last.id.slice(1))})
+  })
+  const footer=el('footer',card,look.note)
+  const use=el('a',footer,'Открыть в чате →')
+  use.className='try';use.href=link
+ }
+}
+function openChat(look,screen){
+ style=look.id
+ document.body.classList.remove('studio')
+ $('#studio').hidden=true
+ $('article').style.display='flex'
+ document.title='Gram Wallet Activate'
+ return say(commands[screen])
+}
+async function init(){
+ const studio=location.pathname==='/styles'
+ if(studio){
+  document.body.classList.add('studio')
+  $('article').style.display='none'
+  $('#studio').hidden=false
+  document.title='Оформление · Gram Wallet'
+ }
+ const looks=await (await fetch('/designs')).json()
+ if(studio)return compare(looks,'profile')
+ const screen=params.get('screen')
+ await openChat(looks.find(l=>l.id===params.get('style'))||looks[0],Object.hasOwn(commands,screen)?screen:'home')
+}
+init().catch(()=>{(location.pathname==='/styles'?$('#studioStatus'):$('#notice')).textContent='Не удалось загрузить оформление. Обновите страницу.'})
+</script>
+</html>

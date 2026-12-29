@@ -1,16 +1,56 @@
 import { InlineKeyboard, Keyboard } from 'grammy';
-import { isConfirmingPayment, type Order, type OrderStatus } from '../db/database.js';
-import { code, type Messages } from './messages.js';
+import { isConfirmingPayment, type BuyerSummary, type Order, type OrderStatus } from '../db/database.js';
+import { code, type Messages, type Style } from './messages.js';
 
-export function homeScreen(t: Messages, ready: boolean, amount: string, price: number) {
+export function homeScreen(t: Messages, ready: boolean, amount: string, price: number, style: Style = 'classic') {
   const keyboard = new InlineKeyboard();
   if (ready) {
-    keyboard.text(t.self(price), 'activation:self').success().row()
-      .text(t.friend(price), 'activation:friend').primary().row();
+    if (style === 'compact') {
+      keyboard.text(t.me, 'activation:self').primary().text(t.other, 'activation:friend').primary();
+    } else {
+      keyboard.text(t.self, 'activation:self').success().row().text(t.friend, 'activation:friend');
+      if (style === 'classic') keyboard.primary();
+    }
+    keyboard.row().text(t.profileButton, 'menu:profile').text(t.help, 'menu:help');
+  } else keyboard.text(t.ordersButton, 'menu:orders');
+  const text = ready ? t.offer(t.gram(amount), price) : `${t.title}\n\n${t.unavailable}`;
+  return { text, keyboard };
+}
+
+export function profileScreen(t: Messages, user: { id: number; first_name: string; username?: string },
+  summary: BuyerSummary, style: Style = 'classic') {
+  const name = code(user.username ? '@' + user.username : user.first_name.replace(/\s+/gu, ' ').trim());
+  const header = `${t.profileTitle} · ${name}\nTelegram ID   ${code(user.id)}`;
+  const { completed, active, spentStars, total } = summary;
+  const spent = `${t.spent}   <b>${spentStars} ⭐</b>`;
+  const stats = t.profile(completed, active);
+  const keyboard = new InlineKeyboard();
+  let body: string;
+  if (style === 'compact') {
+    body = `${stats}\n${spent}`;
+    keyboard.text(`${t.ordersButton} · ${total}`, 'menu:orders').row()
+      .text(t.help, 'menu:help').text(t.menuButton, 'menu:home');
+  } else if (style === 'color') {
+    body = `<blockquote>${spent}\n${stats}</blockquote>`;
+    keyboard.text(`${t.ordersButton} · ${total}`, 'menu:orders').primary().row()
+      .copyText(t.copyId, String(user.id)).text(t.help, 'menu:help').row()
+      .text(t.menuButton, 'menu:home');
+  } else {
+    body = [
+      `✅ ${t.completed}   <b>${completed}</b>`,
+      `🕓 ${t.active}   <b>${active}</b>`,
+      `💳 ${spent}`,
+    ].join('\n');
+    keyboard.text(`${t.history} · ${total}`, 'menu:orders').primary().copyText(t.copyId, String(user.id)).row()
+      .text(t.help, 'menu:help').text(t.menuButton, 'menu:home');
   }
-  keyboard.text(t.ordersButton, 'menu:orders');
-  const body = ready ? t.offer(t.gram(amount), price) : t.unavailable;
-  return { text: `${t.title}\n\n${body}`, keyboard };
+  return { text: header + '\n\n' + body, keyboard };
+}
+
+export function guideScreen(t: Messages) {
+  const keyboard = new InlineKeyboard().text(t.ordersButton, 'menu:orders').row()
+    .text(t.profileButton, 'menu:profile').text(t.menuButton, 'menu:home');
+  return { text: t.guide, keyboard };
 }
 
 export function contactKeyboard(t: Messages, requestId: number) {
@@ -30,7 +70,7 @@ const icons: Record<OrderStatus, string> = {
   RECONCILIATION_REQUIRED: '🔎',
 };
 
-export function orderCard(t: Messages, order: Order) {
+export function orderCard(t: Messages, order: Order, context: 'receipt' | 'history' = 'receipt') {
   const status = order.errorMessage === 'CANCELLED_BY_BUYER' ? t.cancelled
     : isConfirmingPayment(order) ? t.confirming : t.status[order.status];
   const amounts = [
@@ -45,30 +85,29 @@ export function orderCard(t: Messages, order: Order) {
   ];
   if (order.status === 'RECONCILIATION_REQUIRED') lines.push(`\n${t.reviewHint}`);
   if (order.activationRef) lines.push(`\n${t.hash}`, code(order.activationRef));
+  if (context === 'receipt' && order.status === 'COMPLETED') lines.push(`\n${t.transferThanks}`);
   return lines.filter(Boolean).join('\n');
 }
 
 export function receiptKeyboard(t: Messages, hash?: string) {
   const keyboard = new InlineKeyboard();
   if (hash && hash.length <= 256) keyboard.copyText(t.copyHash, hash).primary().row();
-  return keyboard.text(t.ordersButton, 'menu:orders').text(t.menuButton, 'menu:home');
+  return keyboard.text(t.ordersButton, 'receipt:orders').text(t.menuButton, 'receipt:home');
 }
 
 export function historyScreen(
   t: Messages, order: Order | undefined, page: number,
-  summary: { total: number; completed: number; active: number }, supportUsername: string,
+  summary: BuyerSummary, style: Style = 'classic',
 ) {
   const keyboard = new InlineKeyboard();
   const lines = [t.recentOrders];
   if (order) {
     const created = new Date(order.createdAt).toISOString().slice(0, 16).replace('T', ' ');
-    lines.push(t.profile(summary.completed, summary.active), '', orderCard(t, order), '',
+    if (style !== 'compact') lines.push(t.profile(summary.completed, summary.active));
+    lines.push('', orderCard(t, order, 'history'), '',
       `<i>${created} UTC   ·   ${page + 1} / ${summary.total}</i>`);
     if (order.activationRef && order.activationRef.length <= 256) {
       keyboard.copyText(t.copyHash, order.activationRef).primary().row();
-    }
-    if (['RECONCILIATION_REQUIRED', 'FAILED', 'REFUND_REQUIRED'].includes(order.status)) {
-      keyboard.url(t.contact, `https://t.me/${supportUsername}`).row();
     }
     if (page > 0) keyboard.text(t.newer, `orders:${page - 1}`);
     keyboard.text(t.refresh, `refresh:${page}`);
@@ -77,6 +116,6 @@ export function historyScreen(
   } else {
     lines.push('', t.noOrders);
   }
-  keyboard.text(t.menuButton, 'menu:home').text(t.help, 'menu:help');
+  keyboard.text(t.profileButton, 'menu:profile').text(t.menuButton, 'menu:home');
   return { text: lines.join('\n'), keyboard };
 }

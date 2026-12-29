@@ -11,6 +11,8 @@
     "telegram-description": "tsx scripts/telegram-description.ts",
     "telegram-session": "tsx scripts/telegram-session.ts",
     "dev": "tsx watch src/index.ts",
+    "dev:local": "tsx watch scripts/dev-local.ts",
+    "dev:tg": "tsx scripts/dev-telegram.ts",
     "start": "node index.js",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",

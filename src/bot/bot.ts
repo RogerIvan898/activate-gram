@@ -1,15 +1,19 @@
 import { randomInt } from 'node:crypto';
-import { Bot, GrammyError, InlineKeyboard, session, type Context, type SessionFlavor } from 'grammy';
+import { Bot, GrammyError, InlineKeyboard, session, type Context, type SessionFlavor, type Transformer } from 'grammy';
 import { env } from '../config/env.js';
 import type { ActivationProvider } from '../activation/provider.js';
 import { AppDatabase, isConfirmingPayment } from '../db/database.js';
 import { logger } from '../utils/logger.js';
 import { logUserRequest } from './request-log.js';
-import { code, messages, telegramLanguage, type Messages } from './messages.js';
-import { contactKeyboard, historyScreen, homeScreen, invoiceKeyboard } from './screens.js';
+import { code, messages, telegramLanguage, type Appearance, type Messages } from './messages.js';
+import { editCard, orderNotices } from './cards.js';
+import { contactKeyboard, guideScreen, historyScreen, homeScreen, invoiceKeyboard, profileScreen, receiptKeyboard } from './screens.js';
 
 interface SessionData {
   contactRequest?: number;
+  screenId?: number;
+  recipientWarning?: boolean;
+  historyTotal?: number;
 }
 
 type BotContext = Context & SessionFlavor<SessionData> & { t: Messages };
@@ -26,47 +30,98 @@ function isKeyboardBack(text: string) {
   return Object.values(messages).some(t => text === t.menuButton);
 }
 
-function orderActions(ctx: BotContext, withSupport = false) {
+function orderActions(ctx: BotContext) {
   const keyboard = new InlineKeyboard();
-  if (withSupport) keyboard.url(ctx.t.contact, `https://t.me/${env.SUPPORT_USERNAME}`).primary().row();
   if (ctx.chat?.type === 'private') keyboard.text(ctx.t.ordersButton, 'menu:orders');
   return keyboard.text(ctx.t.menuButton, 'menu:home');
 }
 
+// Only adopt old cards that can be identified as our navigation, never a
+// receipt (which also has Home and History buttons) or an active invoice.
+function navigationSource(ctx: BotContext) {
+  const source = ctx.callbackQuery?.message;
+  if (!source || source.from?.id !== ctx.me.id || source.invoice || source.successful_payment) return;
+  const buttons = source.reply_markup?.inline_keyboard.flat();
+  if (buttons?.some(button => 'callback_data' in button && (
+    /^(menu:profile|menu:help|activation:friend)$/.test(button.callback_data)
+    || (buttons.length === 1 && button.callback_data === 'menu:orders')
+  ))) return source.message_id;
+  return undefined;
+}
+
+async function removeCard(ctx: BotContext, id: number) {
+  if (ctx.chat?.type !== 'private') return false;
+  try {
+    await ctx.api.deleteMessage(ctx.chat.id, id);
+    return true;
+  } catch (error) {
+    if (error instanceof GrammyError && /message to delete not found/i.test(error.description)) return true;
+    logger.warn({ updateId: ctx.update.update_id }, 'Не удалось убрать предыдущий экран');
+    return false;
+  }
+}
+
+// Publish the replacement before retiring the old screen. Never register
+// invoices, payment notifications or user messages as disposable navigation.
+async function replaceScreen(ctx: BotContext, next: number, invoice = false) {
+  if (ctx.chat?.type !== 'private') return;
+  const previous = new Set([ctx.session.screenId, navigationSource(ctx)]);
+  delete ctx.session.recipientWarning;
+  delete ctx.session.historyTotal;
+  if (invoice) delete ctx.session.screenId;
+  else ctx.session.screenId = next;
+  for (const id of previous) {
+    if (id && id !== next) await removeCard(ctx, id);
+  }
+}
+
 async function showScreen(ctx: BotContext, text: string, keyboard: InlineKeyboard) {
   const options = { parse_mode: 'HTML' as const, reply_markup: keyboard };
+  if (ctx.chat?.type !== 'private') {
+    await ctx.reply(text, options);
+    return;
+  }
   // A reply keyboard can survive a process restart or a change of Telegram language.
-  if (ctx.chat?.type === 'private' && (ctx.session.contactRequest !== undefined || isKeyboardBack(ctx.message?.text?.trim() ?? ''))) {
+  if (ctx.session.contactRequest !== undefined || isKeyboardBack(ctx.message?.text?.trim() ?? '')) {
     // Telegram accepts either a reply keyboard removal or inline buttons per send.
     const message = await ctx.reply(text, { parse_mode: 'HTML', reply_markup: { remove_keyboard: true } });
     delete ctx.session.contactRequest;
+    await replaceScreen(ctx, message.message_id);
     try {
       await ctx.api.editMessageReplyMarkup(ctx.chat.id, message.message_id, { reply_markup: keyboard });
     } catch (error) {
       if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
-      if (!error.description.includes('message is not modified')) await ctx.reply(text, options);
+      if (!error.description.includes('message is not modified')) {
+        const fallback = await ctx.reply(text, options);
+        await replaceScreen(ctx, fallback.message_id);
+      }
     }
     return;
   }
-  if (ctx.chat?.type === 'private' && ctx.callbackQuery?.message && !ctx.callbackQuery.message.invoice) {
-    try {
-      await ctx.editMessageText(text, options);
+  const source = ctx.callbackQuery?.message;
+  if (source) {
+    // A receipt or invoice can open the current menu but must never become it.
+    const protectedSource = source.invoice || source.successful_payment || /^(cancel|change|receipt):/.test(ctx.callbackQuery?.data ?? '');
+    const id = ctx.session.screenId ?? (protectedSource ? undefined : navigationSource(ctx) ?? (!source.reply_markup ? source.message_id : undefined));
+    if (id && await editCard(ctx.api, ctx.chat.id, id, text, keyboard)) {
+      await replaceScreen(ctx, id);
       return;
-    } catch (error) {
-      if (!(error instanceof GrammyError) || error.error_code !== 400) throw error;
-      if (error.description.includes('message is not modified')) return;
-      if (!/message (can't be edited|to edit not found)/i.test(error.description)) throw error;
     }
   }
-  await ctx.reply(text, options);
+  const message = await ctx.reply(text, options);
+  await replaceScreen(ctx, message.message_id);
 }
 
 export function createBot(
   database: AppDatabase,
   provider: ActivationProvider,
   onOrderPaid: (orderId: string) => void,
-): Bot<BotContext> {
+  transport?: Transformer,
+  appearance: Appearance = { style: 'classic' },
+) {
   const bot = new Bot<BotContext>(env.BOT_TOKEN);
+  if (transport) bot.api.config.use(transport);
+  const notices = orderNotices(bot.api, database, Number(env.BOT_TOKEN.split(':')[0]));
 
   bot.use(logUserRequest);
   bot.use(session({
@@ -118,17 +173,29 @@ export function createBot(
       });
       return;
     }
-    const screen = homeScreen(ctx.t, provider.ready, env.ACTIVATION_AMOUNT_GRAM, env.PRICE_STARS);
+    const screen = homeScreen(ctx.t, provider.ready, env.ACTIVATION_AMOUNT_GRAM, env.PRICE_STARS, appearance.style);
     await showScreen(ctx, screen.text, screen.keyboard);
   }
 
-  bot.callbackQuery('menu:home', async ctx => {
+  bot.callbackQuery(['menu:home', 'receipt:home'], async ctx => {
     await ctx.answerCallbackQuery();
     await showMenu(ctx);
   });
 
+  async function showProfile(ctx: BotContext) {
+    if (!ctx.from || ctx.chat?.type !== 'private') return;
+    const screen = profileScreen(ctx.t, ctx.from, database.getBuyerSummary(ctx.from.id), appearance.style);
+    await showScreen(ctx, screen.text, screen.keyboard);
+  }
+  bot.chatType('private').command('profile', showProfile);
+  bot.chatType('private').callbackQuery('menu:profile', async ctx => {
+    await ctx.answerCallbackQuery();
+    await showProfile(ctx);
+  });
+
   async function showHelp(ctx: BotContext) {
-    await showScreen(ctx, ctx.t.support(env.SUPPORT_USERNAME), orderActions(ctx, true));
+    const screen = guideScreen(ctx.t);
+    await showScreen(ctx, screen.text, ctx.chat?.type === 'private' ? screen.keyboard : backButton(ctx));
   }
   bot.command(['help', 'paysupport'], showHelp);
   bot.chatType('private').callbackQuery('menu:help', async ctx => {
@@ -136,7 +203,7 @@ export function createBot(
     await showHelp(ctx);
   });
 
-  async function showOrders(ctx: BotContext, requestedPage = 0) {
+  async function showOrders(ctx: BotContext, requestedPage?: number) {
     if (!ctx.from || !ctx.chat) return;
     if (ctx.chat?.type !== 'private') {
       await ctx.reply(ctx.t.privateOrders, {
@@ -145,13 +212,20 @@ export function createBot(
       return;
     }
     const summary = database.getBuyerSummary(ctx.from.id);
-    const page = requestedPage < summary.total ? requestedPage : 0;
+    // New orders prepend rows. Keep refresh and paging anchored to the
+    // displayed history, but open a fresh history at the latest order.
+    const previousTotal = ctx.callbackQuery?.message?.message_id === ctx.session.screenId
+      ? ctx.session.historyTotal : undefined;
+    const offset = requestedPage === undefined ? 0
+      : requestedPage + Math.max(0, summary.total - (previousTotal ?? summary.total));
+    const page = offset < summary.total ? offset : 0;
     const [order] = database.getRecentOrdersByBuyer(ctx.from.id, 1, page);
-    const screen = historyScreen(ctx.t, order, page, summary, env.SUPPORT_USERNAME);
+    const screen = historyScreen(ctx.t, order, page, summary, appearance.style);
     await showScreen(ctx, screen.text, screen.keyboard);
+    ctx.session.historyTotal = summary.total;
   }
   bot.command('status', ctx => showOrders(ctx));
-  bot.callbackQuery('menu:orders', async ctx => {
+  bot.callbackQuery(['menu:orders', 'receipt:orders'], async ctx => {
     await ctx.answerCallbackQuery();
     await showOrders(ctx);
   });
@@ -164,7 +238,7 @@ export function createBot(
     if (!ctx.from || !env.ADMIN_IDS.includes(ctx.from.id)) return;
     const stats = database.getStats();
     const t = ctx.t;
-    await ctx.reply([
+    await showScreen(ctx, [
       t.adminTitle, '',
       `${t.totalOrders}: ${stats.total}`,
       `${t.status.PENDING_PAYMENT}: ${stats.PENDING_PAYMENT}`,
@@ -174,8 +248,8 @@ export function createBot(
       `${t.status.REFUND_REQUIRED}: ${stats.REFUND_REQUIRED}`,
       `${t.status.RECONCILIATION_REQUIRED}: ${stats.RECONCILIATION_REQUIRED}`,
       `${t.unresolvedRefunds}: ${database.countUnresolvedPaymentExceptions()}`,
-      provider.ready ? t.providerReady : t.providerUnavailable + '\n' + provider.readinessReason,
-    ].join('\n'));
+      provider.ready ? t.providerReady : t.providerUnavailable + '\n' + code(provider.readinessReason),
+    ].join('\n'), backButton(ctx));
   });
 
   bot.chatType('private').callbackQuery('activation:self', async (ctx) => {
@@ -189,8 +263,9 @@ export function createBot(
       return;
     }
     const request = randomInt(1, 0x80000000);
-    await ctx.reply(ctx.t.askTarget, { parse_mode: 'HTML', reply_markup: contactKeyboard(ctx.t, request) });
+    const prompt = await ctx.reply(ctx.t.askTarget, { parse_mode: 'HTML', reply_markup: contactKeyboard(ctx.t, request) });
     ctx.session.contactRequest = request;
+    await replaceScreen(ctx, prompt.message_id);
   }
 
   bot.chatType('private').callbackQuery('activation:friend', async ctx => {
@@ -208,14 +283,28 @@ export function createBot(
       });
       return;
     }
-    await ctx.answerCallbackQuery(ctx.t.cancelled);
-    // A stale Pay button can never pass pre-checkout, even if Telegram cannot update the message.
-    await ctx.editMessageReplyMarkup().catch(error => {
-      logger.warn({ error, updateId: ctx.update.update_id }, 'Не удалось скрыть кнопки закрытого счёта');
+    // The cancellation is committed even if Telegram has expired the callback.
+    await ctx.answerCallbackQuery(ctx.t.cancelled).catch(error => {
+      logger.warn({ orderId, error }, 'Не удалось показать уведомление об отмене счёта');
     });
     if (ctx.match[1] === 'change') await askRecipient(ctx);
     else await showMenu(ctx);
+    const bill = ctx.callbackQuery.message;
+    if (bill && bill.message_id !== ctx.session.screenId && bill.from?.id === ctx.me.id &&
+      bill.reply_markup?.inline_keyboard.flat().some(key => 'callback_data' in key && key.callback_data === ctx.callbackQuery.data)) {
+      if (!await removeCard(ctx, bill.message_id)) await ctx.editMessageReplyMarkup().catch(() => undefined);
+    }
   });
+
+  async function recipientError(ctx: BotContext, text: string) {
+    // The first prompt uses a reply keyboard. Later validation hints use
+    // inline buttons and can be corrected in place without another push.
+    if (ctx.chat && ctx.session.recipientWarning && ctx.session.screenId &&
+      await editCard(ctx.api, ctx.chat.id, ctx.session.screenId, text, backButton(ctx))) return;
+    const warning = await ctx.reply(text, { reply_markup: backButton(ctx) });
+    await replaceScreen(ctx, warning.message_id);
+    ctx.session.recipientWarning = true;
+  }
 
   async function selectRecipient(ctx: BotContext, id?: number, username?: string) {
     if (!provider.ready) return showScreen(ctx, ctx.t.unavailable, backButton(ctx));
@@ -225,17 +314,17 @@ export function createBot(
         resolved = await provider.resolveUsername?.(username);
       } catch {
         logger.warn({ updateId: ctx.update.update_id }, 'Ошибка поиска получателя в Telegram');
-        await ctx.reply(ctx.t.invoiceFailed, { reply_markup: backButton(ctx) });
+        await recipientError(ctx, ctx.t.invoiceFailed);
         return;
       }
       if (!resolved || (id !== undefined && resolved !== id)) {
-        await ctx.reply(ctx.t.unknownUser, { reply_markup: backButton(ctx) });
+        await recipientError(ctx, ctx.t.unknownUser);
         return;
       }
       id = resolved;
     }
     if (!id || !Number.isSafeInteger(id) || id <= 0) {
-      await ctx.reply(ctx.t.invalidId, { reply_markup: backButton(ctx) });
+      await recipientError(ctx, ctx.t.invalidId);
       return;
     }
     await ctx.replyWithChatAction('typing').catch(() => undefined);
@@ -301,13 +390,10 @@ export function createBot(
 
     if (result === 'paid') {
       logger.info({ orderId: payment.invoice_payload, source: 'stars', stars: payment.total_amount }, 'Оплата подтверждена, перевод поставлен в очередь');
+      const notice = notices.paid(payment.invoice_payload, ctx.from.id,
+        ctx.t.paid(payment.invoice_payload, payment.total_amount), receiptKeyboard(ctx.t));
       onOrderPaid(payment.invoice_payload);
-      try {
-        await ctx.api.sendMessage(ctx.from.id, ctx.t.paid(payment.invoice_payload, payment.total_amount),
-          { parse_mode: 'HTML', reply_markup: orderActions(ctx) });
-      } catch (notificationError) {
-        logger.warn({ orderId: payment.invoice_payload, notificationError }, 'Не удалось доставить уведомление о принятой оплате');
-      }
+      await notice;
       return;
     }
 
@@ -340,10 +426,10 @@ export function createBot(
         { orderId: payment.invoice_payload, refundError },
         'Возврат несопоставленного платежа требует ручной проверки',
       );
-      await ctx.api.sendMessage(ctx.from.id, ctx.t.unmatchedRefundFailed(env.SUPPORT_USERNAME), { reply_markup: orderActions(ctx, true) });
+      await ctx.api.sendMessage(ctx.from.id, ctx.t.unmatchedRefundFailed, { reply_markup: receiptKeyboard(ctx.t) });
       return;
     }
-    await ctx.api.sendMessage(ctx.from.id, ctx.t.unmatchedRefunded, { reply_markup: orderActions(ctx) });
+    await ctx.api.sendMessage(ctx.from.id, ctx.t.unmatchedRefunded, { reply_markup: receiptKeyboard(ctx.t) });
   });
 
   bot.on('callback_query:data', async ctx => {
@@ -351,7 +437,7 @@ export function createBot(
     await showMenu(ctx);
   });
 
-  return bot;
+  return Object.assign(bot, { notices });
 }
 
 async function createActivationInvoice(
@@ -386,7 +472,7 @@ async function createActivationInvoice(
 
     if (!target.canActivate && !target.alreadyActive) {
       logger.info({ updateId: ctx.update.update_id }, 'Счёт не выставлен, кошелёк получателя недоступен');
-      await showScreen(ctx, ctx.t.cannotActivate, orderActions(ctx, true));
+      await showScreen(ctx, ctx.t.cannotActivate, orderActions(ctx));
       return;
     }
 
@@ -400,10 +486,9 @@ async function createActivationInvoice(
     const amount = t.gram(quote.amountGram);
     const title = target.alreadyActive ? t.topUpTitle : t.invoiceTitle;
     if (ctx.session.contactRequest !== undefined) {
-      await ctx.reply(`🎁 <b>${title}</b>\n\n${t.recipient} ${code(recipient)}\n<blockquote><b>${amount}</b>   ·   ${quote.expectedStars} ⭐</blockquote>`, {
-        parse_mode: 'HTML', reply_markup: { remove_keyboard: true },
-      });
+      const closing = await ctx.reply(t.checking, { disable_notification: true, reply_markup: { remove_keyboard: true } });
       delete ctx.session.contactRequest;
+      await replaceScreen(ctx, closing.message_id);
     }
     const orderId = makeOrderId();
     const order = database.createPendingOrder({
@@ -414,7 +499,7 @@ async function createActivationInvoice(
     });
 
     pendingInvoiceId = order.id;
-    await ctx.replyWithInvoice(
+    const bill = await ctx.replyWithInvoice(
       title,
       t.invoiceDescription(recipient, amount, env.ORDER_TTL_MINUTES),
       order.id,
@@ -422,6 +507,8 @@ async function createActivationInvoice(
       [{ label: title, amount: order.expectedStars }],
       { provider_token: '', reply_markup: invoiceKeyboard(t, order) },
     );
+    pendingInvoiceId = undefined;
+    await replaceScreen(ctx, bill.message_id, true);
     logger.info({ orderId, targetTgId, updateId: ctx.update.update_id, stars: order.expectedStars }, 'Счёт отправлен покупателю');
   } catch (error) {
     if (pendingInvoiceId) database.expireUndeliveredInvoice(pendingInvoiceId);
@@ -432,6 +519,6 @@ async function createActivationInvoice(
       return;
     }
     logger.warn({ orderId: pendingInvoiceId, targetTgId, error }, 'Не удалось подготовить или отправить счёт');
-    await showScreen(ctx, ctx.t.invoiceFailed, orderActions(ctx, true));
+    await showScreen(ctx, ctx.t.invoiceFailed, orderActions(ctx));
   }
 }

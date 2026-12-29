@@ -4,7 +4,8 @@ import { env } from '../config/env.js';
 import { requestLogger } from '../utils/logger.js';
 
 const buttons = new Set([
-  'menu:home', 'menu:orders', 'menu:help', 'activation:self', 'activation:friend',
+  'menu:home', 'menu:orders', 'menu:profile', 'menu:help', 'activation:self', 'activation:friend',
+  'receipt:home', 'receipt:orders',
 ]);
 
 function requestAction(ctx: Context): string | undefined {
@@ -17,7 +18,7 @@ function requestAction(ctx: Context): string | undefined {
   }
   if (ctx.message?.successful_payment) return 'successful_payment';
   if (ctx.message) {
-    const command = ctx.message.text?.match(/^\/(start|status|help|paysupport|admin)(?:@\w+)?(?:\s|$)/i);
+    const command = ctx.message.text?.match(/^\/(start|status|profile|help|paysupport|admin)(?:@\w+)?(?:\s|$)/i);
     return command ? '/' + command[1]!.toLowerCase() : 'message';
   }
   return undefined;

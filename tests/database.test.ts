@@ -31,6 +31,59 @@ function createOrder(expiresAt = Date.now() + 60_000): string {
 }
 
 describe('Stars payment state transitions', () => {
+  test('profile spend follows confirmed charges and subtracts successful refunds only for the buyer', () => {
+    const id = createOrder();
+    const payment = { orderId: id, buyerTgId: 1001, currency: 'XTR', totalAmount: 50, chargeId: 'one' };
+    expect(database.getBuyerSummary(1001)).toEqual({ total: 1, completed: 0, active: 0, spentStars: 0 });
+    expect(database.approveCheckout(payment)).toBe('approved');
+    expect(database.getBuyerSummary(1001).spentStars).toBe(0);
+    expect(database.confirmStarsPayment(payment)).toBe('paid');
+    expect(database.confirmStarsPayment(payment)).toBe('duplicate');
+    expect(database.getBuyerSummary(1001)).toEqual({ total: 1, completed: 0, active: 1, spentStars: 50 });
+    expect(database.getBuyerSummary(2002)).toEqual({ total: 0, completed: 0, active: 0, spentStars: 0 });
+    expect(database.claimNextPaidOrder()?.id).toBe(id);
+    database.markOrderFailed(id, 'wallet unavailable');
+    expect(database.getBuyerSummary(1001).spentStars).toBe(50);
+    expect(database.getBuyerSummary(1001).active).toBe(1);
+    database.markOrderRefunded(id);
+    expect(database.getBuyerSummary(1001)).toEqual({ total: 1, completed: 0, active: 0, spentStars: 0 });
+  });
+
+  test('receipt recovery survives restart and only selects the original bot and buyer', () => {
+    const path = join(tmpdir(), `activator-receipts-${crypto.randomUUID()}.sqlite`);
+    const first = new AppDatabase(path);
+    const payment = { orderId: 'receipt', buyerTgId: 1001, currency: 'XTR', totalAmount: 40, chargeId: 'one' };
+    try {
+      first.createPendingOrder({ id: payment.orderId, buyerTgId: 1001, targetTgId: 2002, expectedStars: 40,
+        expiresAt: Date.now() + 60_000, maxPendingOrders: 3 });
+      expect(first.saveReceiptMessage(42, 'receipt', 1001, 81)).toBe(false);
+      expect(first.approveCheckout(payment)).toBe('approved');
+      expect(first.confirmStarsPayment(payment)).toBe('paid');
+      expect(first.saveReceiptMessage(42, 'receipt', 2002, 81)).toBe(false);
+      expect(first.saveReceiptMessage(42, 'receipt', 1001, 82)).toBe(true);
+      expect(first.receiptsToRecover(42)).toEqual([]);
+      expect(first.claimNextPaidOrder()?.id).toBe('receipt');
+    } finally {
+      first.close();
+    }
+    const reopened = new AppDatabase(path);
+    try {
+      expect(reopened.getOrderById('receipt')?.status).toBe('RECONCILIATION_REQUIRED');
+      expect(reopened.claimNextPaidOrder()).toBeNull();
+      expect(reopened.receiptsToRecover(43)).toEqual([]);
+      expect(reopened.receiptMessage(42, 'receipt', 2002)).toBeUndefined();
+      expect(reopened.receiptMessage(43, 'receipt', 1001)).toBeUndefined();
+      expect(reopened.receiptMessage(42, 'receipt', 1001)).toBe(82);
+      reopened.clearReceiptMessage(42, 'receipt', 81);
+      expect(reopened.receiptsToRecover(42)).toEqual([{ id: 'receipt' }]);
+      reopened.clearReceiptMessage(42, 'receipt', 82);
+      expect(reopened.receiptsToRecover(42)).toEqual([]);
+    } finally {
+      reopened.close();
+      unlinkSync(path);
+    }
+  });
+
   test('opening a pre-quote database preserves existing invoices and saves new amounts across restarts', () => {
     const path = join(tmpdir(), `activator-quote-${crypto.randomUUID()}.sqlite`);
     const input = {

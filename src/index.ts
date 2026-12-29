@@ -1,12 +1,9 @@
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { env } from './config/env.js';
-import { InlineKeyboard } from 'grammy';
 import { UnconfiguredActivationProvider } from './activation/provider.js';
 import { connectTonProvider, SenderConfigurationError } from './activation/ton-provider.js';
 import { createBot } from './bot/bot.js';
-import { messages } from './bot/messages.js';
-import { orderCard, receiptKeyboard } from './bot/screens.js';
 import { AppDatabase } from './db/database.js';
 import { FulfillmentWorker } from './worker/fulfillment-worker.js';
 import { enableFileLogging, logger } from './utils/logger.js';
@@ -23,48 +20,22 @@ async function main(): Promise<void> {
   let worker: FulfillmentWorker;
   const bot = createBot(database, provider, () => worker.wakeUp());
   worker = new FulfillmentWorker(database, provider, {
-    onReviewRequired: async order => {
-      const t = messages[database.getLanguage(order.buyerTgId)];
-      await bot.api.sendMessage(order.buyerTgId, orderCard(t, { ...order, status: 'RECONCILIATION_REQUIRED' }), {
-        parse_mode: 'HTML',
-        reply_markup: new InlineKeyboard().url(t.contact, `https://t.me/${env.SUPPORT_USERNAME}`).primary().row().text(t.ordersButton, 'menu:orders'),
-      });
-    },
-    onCompleted: async (order, transactionRef) => {
-      const t = messages[database.getLanguage(order.buyerTgId)];
-      await bot.api.sendMessage(
-        order.buyerTgId,
-        orderCard(t, { ...order, status: 'COMPLETED', activationRef: transactionRef }),
-        { parse_mode: 'HTML', reply_markup: receiptKeyboard(t, transactionRef) },
-      );
-    },
+    onReviewRequired: bot.notices.publish,
+    onCompleted: bot.notices.publish,
     onFailed: async (order) => {
-      const t = messages[database.getLanguage(order.buyerTgId)];
-      if (!order.paymentRef) {
-        await bot.api.sendMessage(order.buyerTgId, t.failed(order.id, env.SUPPORT_USERNAME),
-          { parse_mode: 'HTML', reply_markup: receiptKeyboard(t) });
-        return;
-      }
-
-      let refundSucceeded = false;
-      try {
-        await bot.api.refundStarPayment(order.buyerTgId, order.paymentRef);
-        database.markOrderRefunded(order.id);
-        logger.info({ orderId: order.id, stars: order.expectedStars }, 'Звёзды возвращены покупателю');
-        refundSucceeded = true;
-      } catch (refundError) {
-        database.markRefundRequired(order.id, String(refundError));
-        logger.error({ orderId: order.id, refundError }, 'Возврат звёзд требует ручной проверки');
+      if (order.paymentRef) {
+        try {
+          await bot.api.refundStarPayment(order.buyerTgId, order.paymentRef);
+          database.markOrderRefunded(order.id);
+          logger.info({ orderId: order.id, stars: order.expectedStars }, 'Звёзды возвращены покупателю');
+        } catch (refundError) {
+          database.markRefundRequired(order.id, String(refundError));
+          logger.error({ orderId: order.id, refundError }, 'Возврат звёзд требует ручной проверки');
+        }
       }
 
       try {
-        await bot.api.sendMessage(
-          order.buyerTgId,
-          refundSucceeded
-            ? t.refunded(order.id)
-            : t.refundFailed(order.id, env.SUPPORT_USERNAME),
-          { parse_mode: 'HTML', reply_markup: receiptKeyboard(t) },
-        );
+        await bot.notices.publish(order);
       } catch (notificationError) {
         logger.warn({ orderId: order.id, notificationError }, 'Не удалось сообщить покупателю о результате возврата');
       }
@@ -86,6 +57,7 @@ async function main(): Promise<void> {
   server.listen(env.PORT, '0.0.0.0');
   await once(server, 'listening');
 
+  const restoringReceipts = bot.notices.recover();
   worker.start();
   logger.info({ port: env.PORT, providerReady: provider.ready }, 'HTTP health server started');
   if (provider instanceof UnconfiguredActivationProvider) {
@@ -97,7 +69,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     logger.info({ signal }, 'Shutting down');
-    await Promise.all([worker.stop(), bot.stop()]);
+    await Promise.all([worker.stop(), bot.stop(), restoringReceipts]);
     await connection?.close();
     server.close();
     server.closeAllConnections();
