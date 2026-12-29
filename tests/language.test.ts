@@ -277,6 +277,168 @@ test('obsolete buttons return to the current menu without creating an order', as
   expect(db.getRecentOrdersByBuyer(from.id)).toHaveLength(0);
 });
 
+function walletMenus() {
+  const inspectTarget = vi.fn(async (userId: number) => ({
+    userId, username: null, alreadyActive: userId === from.id, canActivate: userId !== from.id,
+  }));
+  const resolveUsername = vi.fn(async (name: string) => name === 'example_user' ? 202 : undefined);
+  const bot = botFixture({
+    ready: true, readinessReason: '', inspectTarget, resolveUsername,
+    activate: async () => { throw new Error('Unexpected transfer'); },
+  });
+  const input = (text: string) => bot.send({ message: { ...message, text } });
+  const choose = async () => {
+    const reply = await bot.click('activation:friend');
+    expect(reply).toMatchObject({ method: 'sendMessage', payload: {
+      parse_mode: 'HTML', reply_markup: { keyboard: [
+        [{ style: 'primary', request_users: { user_is_bot: false, max_quantity: 1, request_username: true } }],
+        [{ text: expect.any(String) }],
+      ] },
+    } });
+    const payload = reply!.payload as { reply_markup: { keyboard: { request_users: { request_id: number } }[][] } };
+    return payload.reply_markup.keyboard[0]![0]!.request_users.request_id;
+  };
+  const share = (request_id: number, user_id: number, username?: string) => bot.send({
+    message: { ...message, users_shared: { request_id, users: [{ user_id, ...(username && { username }) }] } },
+  });
+  return { ...bot, input, choose, share, resolveUsername, inspectTarget };
+}
+
+test.each(['ru', 'en', 'zh'])('menu, help and native invoice share a localized flow in %s', async language => {
+  from.language_code = language;
+  const bot = walletMenus();
+  const menu = await bot.command('/start');
+  expect(menu?.payload).toMatchObject({
+    parse_mode: 'HTML', text: expect.stringContaining(`<b>${env.PRICE_STARS} ⭐</b>`),
+    reply_markup: { inline_keyboard: [
+      [{ style: 'success', callback_data: 'activation:self' }],
+      [{ style: 'primary', callback_data: 'activation:friend' }], [{ callback_data: 'menu:orders' }],
+    ] },
+  });
+  expect(await bot.input('hello')).toEqual(menu);
+  const help = await bot.command('/help');
+  expect(help?.payload).toMatchObject({ parse_mode: 'HTML', text: expect.stringContaining('@' + env.SUPPORT_USERNAME) });
+  expect(await bot.command('/paysupport')).toEqual(help);
+  expect((await bot.click('menu:help'))?.method).toBe('editMessageText');
+  const invoice = await bot.click('activation:self');
+  const [order] = db.getRecentOrdersByBuyer(from.id);
+  expect(invoice).toMatchObject({ method: 'sendInvoice', payload: {
+    payload: order!.id, description: expect.stringContaining('ID 101'),
+    reply_markup: { inline_keyboard: [
+      [{ pay: true, style: 'success', text: expect.stringContaining(`${order!.expectedStars} ⭐`) }],
+      [{ callback_data: 'change:' + order!.id }, { callback_data: 'cancel:' + order!.id }],
+    ] },
+  } });
+});
+
+test('a stale contact, an ID mismatch and a replay cannot create invoices', async () => {
+  const bot = walletMenus();
+  const request = await bot.choose();
+  expect(await bot.share(request + 1, 202, 'example_user')).toBeUndefined();
+  expect(bot.resolveUsername).not.toHaveBeenCalled();
+  expect((await bot.share(request, 303, 'example_user'))?.payload).toMatchObject({
+    text: expect.stringContaining('verify the recipient'),
+  });
+  expect(bot.inspectTarget).not.toHaveBeenCalled();
+  expect(await bot.share(request, 202, 'example_user')).toMatchObject({
+    method: 'sendInvoice', payload: { description: expect.stringContaining('@example_user (ID 202)') },
+  });
+  expect(bot.calls).toContainEqual(expect.objectContaining({ method: 'sendMessage',
+    payload: expect.objectContaining({ reply_markup: { remove_keyboard: true } }) }));
+  expect(await bot.share(request, 202, 'example_user')).toBeUndefined();
+  expect(bot.inspectTarget).toHaveBeenCalledExactlyOnceWith(202);
+  expect(db.getRecentOrdersByBuyer(from.id)).toHaveLength(1);
+});
+
+test('recipient selection accepts a verified username after a typo and a shared ID without a username', async () => {
+  const bot = walletMenus();
+  await bot.choose();
+  await bot.input('@<invalid>');
+  expect(bot.resolveUsername).not.toHaveBeenCalled();
+  await bot.input('@missing');
+  expect(bot.inspectTarget).not.toHaveBeenCalled();
+  expect((await bot.input('@example_user'))?.method).toBe('sendInvoice');
+  expect(bot.inspectTarget).toHaveBeenCalledWith(202);
+  const request = await bot.choose();
+  expect((await bot.share(request, 303))?.method).toBe('sendInvoice');
+  expect(db.getRecentOrdersByBuyer(from.id).map(order => order.targetTgId)).toEqual([303, 202]);
+});
+
+test('help, the keyboard back button and history leave contact selection without accepting stale replies', async () => {
+  from.language_code = 'ru';
+  const bot = walletMenus();
+  for (const back of [() => bot.input('‹ В меню'), () => bot.command('/help'), () => bot.command('/status')]) {
+    const request = await bot.choose();
+    await back();
+    expect(bot.calls[0]?.payload).toMatchObject({ reply_markup: { remove_keyboard: true } });
+    expect(await bot.share(request, 202)).toBeUndefined();
+    expect(await bot.input('202')).toBeUndefined();
+  }
+  expect(bot.inspectTarget).not.toHaveBeenCalled();
+});
+
+test('a stale back key clears the picker after a restart even if Telegram rejects editing the keyboard', async () => {
+  const bot = walletMenus();
+  from.language_code = 'en';
+  bot.failures.add('editMessageReplyMarkup');
+  const menu = await bot.input('‹ В меню');
+  expect(bot.calls[0]?.payload).toMatchObject({ reply_markup: { remove_keyboard: true } });
+  expect(menu).toMatchObject({ method: 'sendMessage', payload: {
+    text: expect.stringContaining('Choose a recipient'), reply_markup: { inline_keyboard: expect.any(Array) },
+  } });
+  expect(bot.inspectTarget).not.toHaveBeenCalled();
+});
+
+test('change recipient closes the old invoice and cancellation cannot interrupt checkout', async () => {
+  const bot = walletMenus();
+  await bot.click('activation:self');
+  const first = db.getRecentOrdersByBuyer(from.id)[0]!;
+  expect(db.cancelInvoice(first.id, 999)).toBe(false);
+  expect(await bot.click('change:' + first.id)).toMatchObject({ method: 'sendMessage',
+    payload: { reply_markup: { keyboard: expect.any(Array) } } });
+  expect(db.getOrderById(first.id)?.status).toBe('EXPIRED');
+  const checkout = { id: 'q', from, currency: 'XTR', total_amount: first.expectedStars };
+  expect((await bot.send({ pre_checkout_query: { ...checkout, invoice_payload: first.id } }))?.payload)
+    .toMatchObject({ ok: false });
+  await bot.input('202');
+  const second = db.getRecentOrdersByBuyer(from.id)[0]!;
+  expect(second.targetTgId).toBe(202);
+  expect((await bot.send({ pre_checkout_query: { ...checkout, invoice_payload: second.id } }))?.payload)
+    .toMatchObject({ ok: true });
+  expect(await bot.click('cancel:' + second.id)).toMatchObject({ method: 'answerCallbackQuery',
+    payload: { show_alert: true, text: expect.stringContaining('already in progress') } });
+  expect(db.getOrderById(second.id)?.status).toBe('PENDING_PAYMENT');
+  expect((await bot.command('/status'))?.payload).toMatchObject({ text: expect.stringContaining('Confirming payment') });
+});
+
+test('history paginates only this buyer’s orders and shows a copyable, escaped receipt', async () => {
+  const bot = walletMenus();
+  const input = { buyerTgId: from.id, targetTgId: 555, amountGram: '0.12', expectedStars: 32,
+    expiresAt: Date.now() + 60_000, maxPendingOrders: 5 };
+  db.createPendingOrder({ ...input, id: 'old&<order>' });
+  const checkout = { orderId: 'old&<order>', buyerTgId: from.id, currency: 'XTR', totalAmount: 32 };
+  expect(db.approveCheckout(checkout)).toBe('approved');
+  expect(db.confirmStarsPayment({ ...checkout, chargeId: 'charge' })).toBe('paid');
+  expect(db.claimNextPaidOrder()?.id).toBe(checkout.orderId);
+  const hash = 'a'.repeat(64);
+  db.markOrderCompleted(checkout.orderId, hash);
+  await bot.click('activation:self');
+  const id = db.getRecentOrdersByBuyer(from.id)[0]!.id;
+  await bot.click('cancel:' + id);
+  db.createPendingOrder({ ...input, id: 'another-buyer', buyerTgId: 999 });
+  expect(db.getBuyerSummary(from.id)).toEqual({ total: 2, completed: 1, active: 0 });
+  expect((await bot.click('menu:orders'))?.payload).toMatchObject({ text: expect.stringContaining('Invoice cancelled') });
+  const receipt = await bot.click('orders:1');
+  expect(receipt?.payload).toMatchObject({ text: expect.stringContaining('<code>old&amp;&lt;order&gt;</code>') });
+  expect(receipt?.payload).toMatchObject({ text: expect.stringContaining('0.12 GRAM') });
+  expect(receipt?.payload).toMatchObject({ reply_markup: { inline_keyboard: [
+    [{ copy_text: { text: hash } }], [{ callback_data: 'orders:0' }, { callback_data: 'refresh:1' }],
+    [{ callback_data: 'menu:home' }, { callback_data: 'menu:help' }],
+  ] } });
+  expect(await bot.click('refresh:1')).toEqual(receipt);
+  expect(JSON.stringify((await bot.click('orders:99999999'))?.payload)).not.toContain('another-buyer');
+});
+
 test('language changes survive reopening SQLite and stay separate for each buyer', () => {
   const path = join(tmpdir(), `activator-languages-${crypto.randomUUID()}.sqlite`);
   const initial = new AppDatabase(path);

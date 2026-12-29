@@ -4,31 +4,28 @@ import { env } from '../src/config/env.js';
 const api = new Api(env.BOT_TOKEN);
 const amount = env.ACTIVATION_AMOUNT_GRAM;
 const price = env.PRICE_STARS;
-const english = `👛 Activate a Gram Wallet with a transfer of ${amount} GRAM.
+const english = `💎 Activate or top up a Gram Wallet with ${amount} GRAM for ${price} ⭐.
 
-1. Tap Start.
-2. Choose “For me” or enter the recipient’s numeric Telegram ID.
-3. Check the recipient and pay ${price} ⭐.
+Choose your own wallet or a friend. You can select a contact, enter an @username or send a numeric Telegram ID.
 
-The bot will send the GRAM and share the transaction hash once confirmed. Track your transfer in “My orders”.
+Check the recipient before paying. Find the transfer status and transaction hash in “My orders”.
 
 This bot is independent of Telegram.`;
 const descriptions = {
   '': english,
   en: english,
-  ru: `👛 Активируйте Gram Wallet переводом ${amount.replace('.', ',')} GRAM.
+  ru: `💎 Активация и пополнение Gram Wallet
+${amount.replace('.', ',')} GRAM за ${price} ⭐
 
-1. Нажмите «Начать».
-2. Выберите «Себе» или укажите числовой Telegram ID другого получателя.
-3. Проверьте получателя и оплатите счёт на ${price} ⭐.
+Переведите GRAM себе или другу. Можно выбрать контакт, ввести @username или числовой Telegram ID.
 
-Бот отправит GRAM и пришлёт хеш транзакции после подтверждения. Статус можно посмотреть в разделе «Мои заказы».
+Перед оплатой сверьте получателя. Статус и хеш подтверждённого перевода появятся в разделе «Мои заказы».
 
 Это неофициальный бот. Он не связан с Telegram.`,
-  zh: `👛 转入 ${amount} GRAM 即可激活 Gram 钱包。
+  zh: `💎 支付 ${price} ⭐，即可转入 ${amount} GRAM，激活 Gram 钱包或为其充值。
 
 1. 点击「开始」。
-2. 选择「给自己」，或输入其他收款人的 Telegram 数字 ID。
+2. 选择「给自己」或选择联系人，也可以输入 @用户名 或 Telegram 数字 ID。
 3. 核对收款人并支付 ${price} ⭐。
 
 机器人会转入 GRAM，并在链上确认后发送交易哈希。你可以在「我的订单」中查看进度。
@@ -44,6 +41,12 @@ const about = {
   zh: `支付 ${price} ⭐，即可通过 ${amount} GRAM 转账激活钱包。`,
 };
 
+const commands = {
+  en: ['Wallet menu', 'My orders', 'Help', 'Payment support'],
+  ru: ['Меню кошелька', 'Мои заказы', 'Как это работает', 'Помощь с оплатой'],
+  zh: ['钱包菜单', '我的订单', '帮助', '付款支持'],
+};
+
 for (const language_code of ['', 'en', 'ru', 'zh'] as const) {
   try {
     const options = language_code ? { language_code } : {};
@@ -53,7 +56,11 @@ for (const language_code of ['', 'en', 'ru', 'zh'] as const) {
     await api.setMyShortDescription(about[language_code], options);
     const savedAbout = await api.getMyShortDescription(options);
     if (savedAbout.short_description !== about[language_code]) throw new Error('About mismatch');
-    console.log(`Описание обновлено (${language_code || 'по умолчанию'})`);
+    const labels = commands[language_code || 'en'];
+    await api.setMyCommands(['start', 'status', 'help', 'paysupport'].map((command, i) => ({
+      command, description: labels[i]!,
+    })), { ...options, scope: { type: 'all_private_chats' } });
+    console.log(`Описание и команды обновлены (${language_code || 'по умолчанию'})`);
   } catch {
     console.error(`Не удалось обновить описание (${language_code || 'по умолчанию'}). Проверьте подключение и BOT_TOKEN, затем повторите команду.`);
     process.exitCode = 1;

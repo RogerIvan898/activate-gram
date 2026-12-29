@@ -6,6 +6,11 @@ import { logger } from '../utils/logger.js';
 
 const checkoutWindowMs = 15 * 60_000;
 
+export function isConfirmingPayment(order: Order): boolean {
+  return order.status === 'PENDING_PAYMENT' && order.checkoutApprovedAt !== null
+    && order.checkoutApprovedAt > Date.now() - checkoutWindowMs;
+}
+
 export type OrderStatus =
   | 'PENDING_PAYMENT'
   | 'PAID'
@@ -276,13 +281,31 @@ export class AppDatabase {
     return !!this.sql.prepare('SELECT 1 FROM activation_submissions WHERE sender = ? AND seqno = ?').get(sender, seqno);
   }
 
-  public getRecentOrdersByBuyer(buyerTgId: number, limit = 5): Order[] {
+  public getBuyerSummary(buyerTgId: number) {
+    return this.sql.prepare<[number], { total: number; completed: number; active: number }>(
+      `SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE status = 'COMPLETED') AS completed,
+        COUNT(*) FILTER (WHERE status IN ('PAID', 'PROCESSING', 'RECONCILIATION_REQUIRED')) AS active
+       FROM orders WHERE buyer_tg_id = ?`,
+    ).get(buyerTgId)!;
+  }
+
+  public getRecentOrdersByBuyer(buyerTgId: number, limit = 5, offset = 0): Order[] {
     const rows = this.sql
-      .prepare<[number, number], OrderRow>(
-        'SELECT * FROM orders WHERE buyer_tg_id = ? ORDER BY created_at DESC LIMIT ?',
+      .prepare<[number, number, number], OrderRow>(
+        'SELECT * FROM orders WHERE buyer_tg_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?',
       )
-      .all(buyerTgId, Math.max(1, Math.min(20, limit)));
+      .all(buyerTgId, Math.max(1, Math.min(20, limit)), offset);
     return rows.map(fromRow);
+  }
+
+  public cancelInvoice(orderId: string, buyerTgId: number): boolean {
+    const now = Date.now();
+    const result = this.sql.prepare(
+      `UPDATE orders SET status = 'EXPIRED', error_message = 'CANCELLED_BY_BUYER', updated_at = ?
+       WHERE id = ? AND buyer_tg_id = ? AND status = 'PENDING_PAYMENT' AND expires_at > ?
+       AND (checkout_approved_at IS NULL OR checkout_approved_at <= ?)`,
+    ).run(now, orderId, buyerTgId, now, now - checkoutWindowMs);
+    return result.changes === 1;
   }
 
   public approveCheckout(input: {

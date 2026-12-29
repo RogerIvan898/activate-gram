@@ -6,6 +6,7 @@ import { UnconfiguredActivationProvider } from './activation/provider.js';
 import { connectTonProvider, SenderConfigurationError } from './activation/ton-provider.js';
 import { createBot } from './bot/bot.js';
 import { messages } from './bot/messages.js';
+import { orderCard, receiptKeyboard } from './bot/screens.js';
 import { AppDatabase } from './db/database.js';
 import { FulfillmentWorker } from './worker/fulfillment-worker.js';
 import { enableFileLogging, logger } from './utils/logger.js';
@@ -24,21 +25,24 @@ async function main(): Promise<void> {
   worker = new FulfillmentWorker(database, provider, {
     onReviewRequired: async order => {
       const t = messages[database.getLanguage(order.buyerTgId)];
-      await bot.api.sendMessage(order.buyerTgId, `${t.orderLabel} ${order.id}\n\n${t.reviewHint}`, {
-        reply_markup: new InlineKeyboard().url(t.contact, `https://t.me/${env.SUPPORT_USERNAME}`).row().text(t.ordersButton, 'menu:orders'),
+      await bot.api.sendMessage(order.buyerTgId, orderCard(t, { ...order, status: 'RECONCILIATION_REQUIRED' }), {
+        parse_mode: 'HTML',
+        reply_markup: new InlineKeyboard().url(t.contact, `https://t.me/${env.SUPPORT_USERNAME}`).primary().row().text(t.ordersButton, 'menu:orders'),
       });
     },
     onCompleted: async (order, transactionRef) => {
       const t = messages[database.getLanguage(order.buyerTgId)];
       await bot.api.sendMessage(
         order.buyerTgId,
-        t.completed(order.targetTgId, order.id, transactionRef),
+        orderCard(t, { ...order, status: 'COMPLETED', activationRef: transactionRef }),
+        { parse_mode: 'HTML', reply_markup: receiptKeyboard(t, transactionRef) },
       );
     },
     onFailed: async (order) => {
       const t = messages[database.getLanguage(order.buyerTgId)];
       if (!order.paymentRef) {
-        await bot.api.sendMessage(order.buyerTgId, t.failed(order.id, env.SUPPORT_USERNAME));
+        await bot.api.sendMessage(order.buyerTgId, t.failed(order.id, env.SUPPORT_USERNAME),
+          { parse_mode: 'HTML', reply_markup: receiptKeyboard(t) });
         return;
       }
 
@@ -59,6 +63,7 @@ async function main(): Promise<void> {
           refundSucceeded
             ? t.refunded(order.id)
             : t.refundFailed(order.id, env.SUPPORT_USERNAME),
+          { parse_mode: 'HTML', reply_markup: receiptKeyboard(t) },
         );
       } catch (notificationError) {
         logger.warn({ orderId: order.id, notificationError }, 'Не удалось сообщить покупателю о результате возврата');

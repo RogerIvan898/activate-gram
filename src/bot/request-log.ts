@@ -4,18 +4,20 @@ import { env } from '../config/env.js';
 import { requestLogger } from '../utils/logger.js';
 
 const buttons = new Set([
-  'menu:home', 'menu:orders', 'activation:self', 'activation:friend',
+  'menu:home', 'menu:orders', 'menu:help', 'activation:self', 'activation:friend',
 ]);
 
 function requestAction(ctx: Context): string | undefined {
   if (ctx.preCheckoutQuery) return 'pre_checkout';
   if (ctx.callbackQuery) {
     const data = ctx.callbackQuery.data;
+    const action = data?.match(/^(orders|refresh):\d{1,9}$|^(cancel|change):[A-F0-9]{20}$/);
+    if (action) return action[1] ?? action[2];
     return data && buttons.has(data) ? data : 'other_button';
   }
   if (ctx.message?.successful_payment) return 'successful_payment';
   if (ctx.message) {
-    const command = ctx.message.text?.match(/^\/(start|status|paysupport|admin)(?:@\w+)?(?:\s|$)/i);
+    const command = ctx.message.text?.match(/^\/(start|status|help|paysupport|admin)(?:@\w+)?(?:\s|$)/i);
     return command ? '/' + command[1]!.toLowerCase() : 'message';
   }
   return undefined;

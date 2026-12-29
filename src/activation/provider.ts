@@ -36,6 +36,7 @@ export interface ActivationProvider {
   readonly ready: boolean;
   readonly readinessReason: string;
   canCheckout?(orderId: string): boolean;
+  resolveUsername?(username: string): Promise<number | undefined>;
   inspectTarget(userId: number): Promise<ActivationTarget>;
   activate(input: {
     targetUserId: number;

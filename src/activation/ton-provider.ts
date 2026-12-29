@@ -62,11 +62,16 @@ export class TonActivationProvider implements ActivationProvider {
     return this.ready && !!this.db.targetAddress(orderId);
   }
 
+  readonly resolveUsername?: (username: string) => Promise<number | undefined>;
+
   constructor(
     private readonly db: AppDatabase, private readonly rpc: Chain,
     private readonly wallet: WalletContractV4 | WalletTg, private readonly signingKey: Buffer,
     private readonly amount: bigint, private readonly lookup: Lookup,
-  ) {}
+    resolveUsername?: (username: string) => Promise<number | undefined>,
+  ) {
+    if (resolveUsername) this.resolveUsername = resolveUsername;
+  }
 
   private async checkSender(background: boolean, amount = this.amount) {
     const state = await this.rpc.getContractState(this.wallet.address);
@@ -300,7 +305,20 @@ export async function connectTonProvider(db: AppDatabase) {
       : (await rpc.runMethod(wallet.address, 'seqno')).stack.readNumber(),
     send: message => rpc.sendFile(message.toBoc()),
   };
-  const provider = new TonActivationProvider(db, chain, wallet, keys.secretKey, amount, lookup);
+  const resolveUsername = async (username: string) => {
+    try {
+      // Bypass cached aliases. The wallet lookup and all later transfers use the resolved numeric ID.
+      const peer = await mt.resolvePeer(`@${username}`, true);
+      if (peer._ !== 'inputPeerUser') return;
+      const user = await mt.getUser(peer);
+      if (user.id !== peer.userId || user.isDeleted || user.isBot) return;
+      return user.id;
+    } catch (error) {
+      if (error instanceof MtPeerNotFoundError) return;
+      throw error;
+    }
+  };
+  const provider = new TonActivationProvider(db, chain, wallet, keys.secretKey, amount, lookup, resolveUsername);
   const probe = async () => {
     await mt.call({ _: 'wallet.getUserAddresses', id: [{ _: 'inputUserSelf' }], addresses: [] }, { timeout: 10_000 });
   };
